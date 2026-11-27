@@ -1,0 +1,33 @@
+{
+  "room_id": "213378626117",
+  "http_port": 8942,
+  "risk": {
+    "auto_allowed": [
+      "product_qa",
+      "social"
+    ],
+    "global_capacity": 20,
+    "global_refill_sec": 0.8,
+    "user_capacity": 3,
+    "user_refill_sec": 6.0,
+    "cooldown_sec": 8.0,
+    "hourly_max": 120
+  },
+  "send": {
+    "mode": "dry_run",
+    "verify_delay": 1.5,
+    "verify_timeout": 3.0,
+    "account": "main"
+  },
+  "llm": {
+    "enabled": false,
+    "base_url": "",
+    "api_key_env": "DSH_LLM_KEY",
+    "model": "",
+    "timeout": 8.0
+  },
+  "alert_online_drop_pct": 20.0,
+  "alert_online_window_sec": 30.0,
+  "alert_hostile_ratio": 0.15,
+  "alert_silence_sec": 90.0
+}

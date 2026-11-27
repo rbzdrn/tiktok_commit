@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行产物
+*.log
+*.err
+danmaku.csv
+csv/
+agent/data/audit_*.csv
+
+# 本地调试留下的 Chrome profile（截图用，每个几十 MB）
+.chrome-shot*/
+
+# IDE
+.idea/
+.vscode/
+
+# 只留几张能进 README 的截图，其余不进版本库
+console*.png
+!console_final.png
+!console_audit.png

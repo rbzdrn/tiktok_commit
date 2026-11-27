@@ -1,0 +1,252 @@
+# 抖音弹幕实时监听器
+
+打开抖音网页直播间，把弹幕实时抓出来。不逆向、不抓 WebSocket、不解 protobuf。
+
+## 跑起来
+
+```
+.\.venv\Scripts\python.exe douyin_danmaku.py
+```
+
+房间号改 [douyin_danmaku.py](douyin_danmaku.py) 顶部配置区的 `DEFAULT_ROOM`，
+或者命令行直接给：
+
+```
+.\.venv\Scripts\python.exe douyin_danmaku.py 871442823764 --http 8899
+```
+
+## 常用参数
+
+| 参数 | 作用 |
+|---|---|
+| `room` | 直播间号或网址，不给就用 `DEFAULT_ROOM` |
+| `--duration` | 跑多少秒，0（默认）是一直跑 |
+| `--out` | CSV 路径，默认 `danmaku.csv` |
+| `--jsonl` | 同时写一份 JSONL |
+| `--http` | 起 HTTP 接口，如 `--http 8899` |
+| `--interval` | 取数据间隔，默认 0.15 秒 |
+| `--headless` | 无头模式（部分房间不出弹幕） |
+| `--user-data` | Chrome 用户目录，想带登录态时用 |
+| `--quiet` | 不逐条打印 |
+
+## 三种接法
+
+**命令行常驻** —— 上面那样，Ctrl+C 停。
+
+**当库用**
+
+```python
+from douyin_danmaku import DanmakuListener
+
+mon = DanmakuListener(room="213378626117", verbose=False)
+
+@mon.on_message
+def handle(msg):
+    print(msg.kind, msg.nickname, msg.content)
+
+mon.start()
+# ...
+mon.stop()
+```
+
+**HTTP**
+
+- `GET /health` — 总数、分类统计、重连次数、运行秒数
+- `GET /danmaku?since=<epoch_ms>&kind=chat` — 增量拉
+- `GET /stream` — SSE，弹幕来了推 `data: {...}`，空闲 15 秒一个心跳
+
+## 原理
+
+抖音网页直播间的弹幕本来就渲染进 DOM：`.webcast-chatroom___list` 里不断插入
+`.webcast-chatroom___item` 节点。所以用 DrissionPage 起真实 Chrome 打开直播间，
+注入 `MutationObserver` 盯着节点新增，解析后送进 Python 侧缓冲区。
+
+平台改协议不影响这边，只有改 DOM 结构才会。耦合点就两行：
+`SEL_CHATROOM` / `SEL_LIST`（[douyin_danmaku.py:44](douyin_danmaku.py#L44) 附近）。
+
+## 输出字段
+
+`ts, epoch_ms, room_id, msg_id, kind, nickname, content, raw, latency_ms`
+
+`kind` 取值：`chat` / `enter` / `follow` / `gift` / `like` / `system` / `unknown`。
+`latency_ms` 是从节点插入 DOM 到进 Python 的端到端耗时，实测 p50 约 100ms。
+
+## 已知问题
+
+- 隔夜常驻没实测过，跨直播间的重连路径是纸面逻辑。
+- 抖音改类名就得回来改选择器。
+- 冷门房间弹幕很少，压测要挑人气高的娱乐/游戏直播间（`pick_room.py` 可以列）。
+
+---
+
+# 实时弹幕词云
+
+[douyin_danmaku.py](douyin_danmaku.py) 的搭档：[live_wordcloud.py](live_wordcloud.py)。
+把最近 N 分钟的弹幕分词、统计词频、重画词云，在浏览器里自动刷新。
+
+## 跑起来
+
+```
+.\.venv\Scripts\python.exe live_wordcloud.py
+```
+
+浏览器开 `http://127.0.0.1:8901`。
+
+不想连直播间，先看效果：
+
+```
+.\.venv\Scripts\python.exe live_wordcloud.py --demo --http 0 --save demo.png
+```
+
+## 参数
+
+| 参数 | 作用 |
+|---|---|
+| `room` | 直播间号，不给就用 `DEFAULT_ROOM` |
+| `--http` | 网页端口，默认 8901，`0` = 不开 |
+| `--window` | 统计时间窗（秒），默认 300 |
+| `--refresh` | 重画间隔（秒），默认 3 |
+| `--max-words` | 最多几个词，默认 150 |
+| `--save` | 额外把最新一张图存到磁盘 |
+| `--save-every` | 每多少秒存一次（0 = 只在退出时存） |
+| `--duration` | 跑多久，0 = 一直跑 |
+| `--demo` | 用内置假弹幕演示 |
+
+## 接口
+
+- `GET /` — 自动刷新的网页（左词云、右 TOP 词榜）
+- `GET /wc.png` — 当前词云图
+- `GET /api/state?v=N` — 版本号没变返回 304，省流量
+- `GET /api/top?n=50` — 词频 JSON
+
+## 怎么过滤的
+
+jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈""就是""刚才"）、
+直播间套话（"主播""小黄车""关注"）全丢掉。只统计 `kind == "chat"`——
+进场消息全是"来了"，混进来会把词云吃满。
+
+滑动窗口用 deque 存 `(时间戳, 词列表)`，新词 +1、过期 -1，不用每次全量重算。
+
+## 已知问题
+
+- 中文必须有 `msyh.ttc` 之类字体，找不到会显示方块。
+- 新梗/黑话 jieba 切不准，得自己加词典。实测游戏黑话（振刀、猛蓄、胡桃）还行。
+- 一个 `WordStats` 只对应一个房间，多房间聚合得改。
+
+---
+
+# 直播中控台 Agent
+
+`agent/` 是一整套：抓弹幕 → 分类意图 → 查知识库/套模板生成话术 → 四道风控闸 →
+发送（或只上屏）→ 记账 → 在看板上实时可视化。需求推导见
+[docs/需求分析_v1.md](docs/需求分析_v1.md)，代码是那份文档的实现。
+
+## 跑起来
+
+**演练模式**（不连浏览器、不真发，用 41 句内置假弹幕打满六类意图）
+
+```
+.\.venv\Scripts\python.exe -X utf8 -m agent.main --demo
+```
+
+**真实直播间**（抓真实弹幕，但仍然只上屏不发送）
+
+```
+.\.venv\Scripts\python.exe -X utf8 -m agent.main 213378626117
+```
+
+浏览器开 `http://127.0.0.1:8902`。加 `--live-send` 才会真的往直播间发送。
+
+## 参数
+
+| 参数 | 作用 |
+|---|---|
+| `room` | 直播间号，不给就用 `agent/data/config.json` 里的 |
+| `--port` | 看板端口，默认 8902 |
+| `--demo` | 假弹幕演示，不启动浏览器 |
+| `--demo-speed` | 假弹幕平均间隔秒，默认 1.2 |
+| `--duration` | 跑多少秒后退出，0 = 一直跑 |
+| `--headless` | 无头浏览器 |
+| `--user-data` | Chrome 用户目录（要登录态时用） |
+| `--live-send` | 真发送（默认演练） |
+| `--no-open` | 不自动开浏览器 |
+| `--audit` | 指定审计 CSV 路径 |
+| `--no-audit` | 不写审计文件 |
+
+## 一条弹幕怎么走完的
+
+```
+DanmakuListener  ──收──▶  core.handle_message
+                            ├ 非 chat（进场/点赞/礼物）→ 只进统计，直接返回
+                            ├ ① 分类  规则(0.95) → bigram 相似(≤0.85) → LLM 兜底
+                            ├ ② 记「主播当前在讲哪款」（每条弹幕都扫一遍）
+                            ├ ③ order 意图（"上链接"）→ 只上屏提醒，不答
+                            ├ ④ 闸 A 意图白名单（先拦，省一次生成）
+                            ├ ⑤ 生成  知识库填槽 ▸ 模板 ▸ 不命中就反问
+                            ├ ⑥ 闸 B 频率 / C 词表 / D 冷却（连拟发送文本一起审）
+                            ├ ⑦ 发送  dry_run 上屏 / live 真发并回读确认
+                            └ ⑧ 记账  内存指标 + 审计 CSV 追加一行
+```
+
+六类意图和处置：`product_qa` 商品咨询 ✅自动 / `social` 互动话术 ✅自动 /
+`order` 下单驱动 ⚠️只读不发 / `chitchat` 闲聊 ❌ / `hostile` 恶意 ❌拦截 /
+`unknown` 未判定 ❌。
+
+## 看板
+
+单文件内嵌 HTML，零前端构建，1.5 秒 fetch 自刷新。左边六个 KPI 卡，中间
+弹幕/回复趋势折线 + 意图分布环形，右边风控闸况、转化漏斗、事件告警、实时弹幕流。
+带「模拟」角标的卡片（GMV、单价、漏斗）是假数据，因为抖音页面不给这些。
+
+- `GET /` — 中控台
+- `GET /api/state` — 当前全量状态 JSON
+- `GET /audit.csv` — 下载本场审计 CSV
+- `POST /api/control` — `{"paused": true}` 暂停/恢复自动接管
+
+## 审计与复盘
+
+每场一个文件：`agent/data/audit_<时间戳>.csv`，26 列，含弹幕原文、意图与判定依据、
+回复文本与来源、被哪道闸拦的、发送结果、三段耗时。一进来就 flush，Ctrl+C 不丢。
+
+事后出复盘汇总（不给文件名就用最新的那份）：
+
+```
+.\.venv\Scripts\python.exe -X utf8 -m agent.audit
+.\.venv\Scripts\python.exe -X utf8 -m agent.audit agent/data/audit_20261127_165149.csv
+```
+
+输出自动应答率、意图分布、拦截原因分布、发送结果分布、三段平均耗时。
+
+## 指标口径（这几个是坑）
+
+- **自动应答率 = 已答 / 需答**。分母只算 `msg_kind == "chat"` 且意图在白名单里的，
+  **包含被风控拦掉的**——把拦截的从分母里剔出去，指标立刻好看，那是作弊。
+- **互动率是代理**。抖音只给进场不给离场，只能算「自动回复后 30 秒内本人又说话」
+  的比例，是相关性不是因果，看板上标了「非因果」。
+- **停留时长 V1 不做**。同上原因，改用「活跃用户会话持续度」（有发言用户首次到
+  末次发言时长的中位数）当代理。
+- **响应延迟**报 p50/p95，并拆成分类 / 生成 / 发送三段，哪段慢一眼看得出来。
+
+## 风控四道闸
+
+顺序固定，前一道过了才看后一道：
+
+| 闸 | 拦什么 |
+|---|---|
+| A 意图白名单 | 非 `product_qa` / `social` 一律不回 |
+| B 频率 | 全局令牌桶 + 单用户令牌桶 + 每小时硬上限 |
+| C 词表 | 用户原话含导流/辱骂/涉政/医疗/金融 → 拦；拟发送话术含绝对化用语 → 改写 |
+| D 冷却期 | 同一用户 60 秒内只答一次 |
+
+参数在 `agent/data/config.json`，`--demo` 会在内存里放宽（不写回文件，免得
+演练一次把线上参数带歪）。
+
+## 已知问题
+
+- 商品是 4 个模拟 SKU，知识库得替成真实商品表才算上线。
+- 真实发送（`--live-send`）还没在真实直播间验证过，`LiveSender` 的选择器是
+  按 DOM 猜的，第一次用必须人盯着。
+- 意图分类是规则 + 字符 bigram，游戏黑话和梗基本落到 `unknown`。要提升得靠
+  LLM 兜底（`agent/data/config.json` 里 `llm.enabled` 打开并配 `DSH_LLM_KEY`）。
+- 弹幕量上千条/分钟时 Python 侧单线程处理会积压，得加队列。
+

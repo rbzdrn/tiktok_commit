@@ -1,0 +1,180 @@
+# -*- coding: utf-8 -*-
+"""主流水线。一条弹幕进来，走完 分类 -> 生成 -> 风控 -> 发送 -> 记账。"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from typing import Callable
+
+from .audit import AuditLog
+from .classifier import Classifier
+from .config import Config
+from .generator import Generator
+from .metrics import Metrics
+from .models import Decision, Intent, Reply
+from .risk import RiskEngine
+from .sender import make_sender
+
+
+class AgentCore:
+    def __init__(self, cfg: Config, llm=None, sender=None, seed: int | None = None,
+                 audit: AuditLog | None = None):
+        self.cfg = cfg
+        self.classifier = Classifier(llm=llm, enable_llm=cfg.llm.enabled)
+        self.generator = Generator(llm=llm, use_llm=cfg.llm.enabled, seed=seed)
+        self.risk = RiskEngine(cfg.risk)
+        self.sender = sender or make_sender(cfg.send)
+        self.metrics = Metrics()
+        self.llm = llm
+        self.audit = audit
+
+        self._seq = 0
+        self._lock = threading.Lock()
+        self.page_provider: Callable | None = None   # 由 runner 注入，返回 DrissionPage 的 page
+        self.paused = False
+
+    # ---------------------------------------------------------------- 主入口
+
+    def handle_message(self, msg) -> Decision:
+        """对外入口。真正干活的是 _process，这里是外面包一层审计落盘。
+
+        为什么要包一层：_process 有 6 个提前 return 的分支，每个都调了
+        metrics.add。审计要是也照样在每个分支里手动写一遍，早晚漏一个
+        （漏的往往正是「被拦截」这种最需要复盘的分支）。所以统一在出口处
+        记一次，只记一次。
+        """
+        d = self._process(msg)
+        if self.audit is not None:
+            self.audit.write(d)
+        return d
+
+    def _process(self, msg) -> Decision:
+        """msg: Danmaku（或任何有 nickname/content/kind/epoch_ms/room_id/ts 的对象）。"""
+        text = (msg.content or "").strip()
+        kind = getattr(msg, "msg_kind", None) or getattr(msg, "kind", "chat")
+
+        # 先让指标层看一眼原始消息（用于「回复后 30 秒内有后续」的判定）
+        self.metrics.observe_message(getattr(msg, "nickname", ""), getattr(msg, "epoch_ms", 0))
+
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+
+        d = Decision(
+            seq=seq,
+            ts=getattr(msg, "ts", time.strftime("%H:%M:%S")),
+            epoch_ms=getattr(msg, "epoch_ms", int(time.time() * 1000)),
+            room_id=str(getattr(msg, "room_id", self.cfg.room_id)),
+            nickname=getattr(msg, "nickname", "") or "匿名",
+            text=text,
+            msg_kind=kind,
+            intent=Intent("unknown", 0.0, ""),
+            reply=None,
+            gate=None,
+        )
+
+        # 非聊天消息（进场/点赞/礼物）不进主链路，但进统计
+        if kind != "chat":
+            d.intent = Intent("social" if kind in ("enter", "like", "gift") else "unknown",
+                              1.0, f"非聊天消息（{kind}）")
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
+        if self.paused:
+            d.intent = Intent("unknown", 0.0, "中控已暂停")
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
+        # ---- 1. 分类
+        t0 = time.perf_counter()
+        intent = self.classifier.classify(text)
+        d.lat_classify_ms = int((time.perf_counter() - t0) * 1000)
+        d.intent = intent
+
+        # 顺便记录「谁提到了哪个商品」，维护「当前在讲的款」
+        try:
+            self.generator.note_mention(text)
+        except Exception:
+            pass
+
+        # 促单信号：只上屏提醒主播，不发送
+        if intent.label == "order":
+            d.send_result = "skipped"
+            self.metrics.event("warn", "促单节点", f"{d.nickname}: {text}")
+            self.metrics.add(d)
+            return d
+
+        # ---- 1.5 闸 A：意图白名单。先拦再生成，省一次生成，也让看板能说清被谁拦的
+        gate_a = self.risk.check_intent(intent)
+        if gate_a is not None:
+            d.gate = gate_a
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
+        # ---- 2. 生成
+        t1 = time.perf_counter()
+        reply = self.generator.generate(text, intent, d.nickname)
+        d.lat_generate_ms = int((time.perf_counter() - t1) * 1000)
+        d.reply = reply
+
+        if reply is None or not reply.text:
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
+        # ---- 3. 风控（把拟发送文本一起送进去审）
+        gate = self.risk.check(text, intent, d.nickname, reply.text)
+        d.gate = gate
+        if not gate.passed:
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
+        final_text = gate.rewritten or reply.text
+
+        # ---- 4. 发送
+        page = None
+        if self.sender.mode == "live" and self.page_provider:
+            try:
+                page = self.page_provider()
+            except Exception:
+                page = None
+        t2 = time.perf_counter()
+        res = self.sender.send(final_text, page=page)
+        d.lat_send_ms = int((time.perf_counter() - t2) * 1000)
+        d.sent = res.ok
+        d.send_result = res.result
+
+        if res.ok:
+            self.risk.commit(d.nickname)
+            self.metrics.event("info", "已回复", f"@{d.nickname}：{final_text}")
+        else:
+            self.risk.release(d.nickname)
+            self.metrics.event("alert", "发送失败", f"{res.result}：{res.detail}")
+
+        self.metrics.add(d)
+        return d
+
+    # ---------------------------------------------------------------- 控制
+
+    def set_paused(self, v: bool) -> None:
+        self.paused = bool(v)
+        self.metrics.event("warn" if v else "info",
+                           "中控已暂停" if v else "中控已恢复")
+
+    def snapshot(self) -> dict:
+        return {
+            "summary": self.metrics.summary(),
+            "summary_5m": self.metrics.summary(window_sec=300),
+            "risk": self.risk.snapshot,
+            "paused": self.paused,
+            "send_mode": self.sender.mode,
+            "room_id": self.cfg.room_id,
+            "classifier": self.classifier.stats,
+            "audit": self.audit.snapshot() if self.audit else {"enabled": False},
+        }

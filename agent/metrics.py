@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""指标。每个口径都在这里落地，看板直接读它算出来的数。
+
+口径（来自需求分析 V1，不能偷偷改）：
+- 自动应答率 = 已发 / 需回复。分母**包含被风控拦截的**，剔除等于作弊。
+- 响应延迟报 p50/p95，并分解为分类/生成/发送三段。
+- 互动率用「自动回复后 30 秒内有后续反应」作**相关性代理**，不是因果。
+- 停留时长 V1 不做（抖音只给进场不给离场），用「活跃用户会话持续度」代替，并标注为代理。
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import Counter, defaultdict, deque
+
+from .models import INTENT_LABELS
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    s = sorted(values)
+    if len(s) == 1:
+        return float(s[0])
+    k = (len(s) - 1) * (p / 100.0)
+    f, c = int(k), min(int(k) + 1, len(s) - 1)
+    if f == c:
+        return float(s[f])
+    return s[f] + (s[c] - s[f]) * (k - f)
+
+
+class Metrics:
+    """所有决策都从 add() 进来，统计随取随算。"""
+
+    def __init__(self):
+        self.decisions: deque = deque(maxlen=20000)
+        self.started_at = time.time()
+        # 每个用户的首末发言时间，算会话持续度
+        self.user_first: dict[str, float] = {}
+        self.user_last: dict[str, float] = {}
+        # 待观察的回复：seq -> (deadline, nickname, ts)
+        self.pending_reaction: dict[int, tuple[float, str, float]] = {}
+        # 事件流（给看板的告警与时间线）
+        self.events: deque = deque(maxlen=500)
+
+    # ---------------- 写入
+
+    def add(self, d) -> None:
+        self.decisions.append(d)
+        now = d.epoch_ms / 1000.0
+        if d.msg_kind == "chat" and d.nickname:
+            self.user_first.setdefault(d.nickname, now)
+            self.user_last[d.nickname] = now
+
+        if d.sent:
+            self.pending_reaction[d.seq] = (now + 30.0, d.nickname, now)
+
+    def observe_message(self, nickname: str, epoch_ms: int) -> None:
+        """新弹幕进来时调一次，用来判「回复后 30 秒内有后续反应」。"""
+        now = epoch_ms / 1000.0
+        for seq, (deadline, target, replied_at) in list(self.pending_reaction.items()):
+            if now > deadline:
+                self.pending_reaction.pop(seq, None)
+                continue
+            if nickname == target:
+                self.pending_reaction.pop(seq, None)
+                for d in reversed(self.decisions):
+                    if d.seq == seq:
+                        d.had_reaction = True
+                        d.reaction_type = "same_user_again"
+                        break
+
+    def event(self, level: str, title: str, detail: str = "") -> None:
+        self.events.append({
+            "t": time.strftime("%H:%M:%S"),
+            "epoch": int(time.time() * 1000),
+            "level": level,     # info / warn / alert
+            "title": title,
+            "detail": detail,
+        })
+
+    # ---------------- 计算
+
+    def summary(self, window_sec: float | None = None) -> dict:
+        """window_sec=None 表示整场，否则只算最近 N 秒。"""
+        now_ms = int(time.time() * 1000)
+        if window_sec:
+            items = [d for d in self.decisions if now_ms - d.epoch_ms <= window_sec * 1000]
+        else:
+            items = list(self.decisions)
+
+        total = len(items)
+        by_kind = Counter(d.msg_kind for d in items)
+        need = [d for d in items if d.need_reply]
+        answered = [d for d in need if d.sent]
+        # 「拦截」只统计「本来该回、被风控挡住」的那些，跟 need_reply 同口径。
+        # 风控卡上另有一个「累计拦截（全部聊天）」，两者不是一回事，别放一起比。
+        blocked = [d for d in need if not d.sent and d.gate and not d.gate.passed]
+        blocked_all = [d for d in items
+                       if d.msg_kind == "chat" and not d.sent and d.gate and not d.gate.passed]
+
+        lat = [d.lat_total_ms for d in answered if d.lat_total_ms > 0]
+        lat_cls = [d.lat_classify_ms for d in answered if d.lat_classify_ms > 0]
+        lat_gen = [d.lat_generate_ms for d in answered if d.lat_generate_ms > 0]
+        lat_snd = [d.lat_send_ms for d in answered if d.lat_send_ms > 0]
+
+        # 互动率代理：发出去的回复里，有多少在 30 秒内等到了后续
+        reaction_denom = [d for d in answered if d.msg_kind == "chat"]
+        reaction_num = [d for d in reaction_denom if d.had_reaction]
+
+        # 活跃用户会话持续度（代理指标，不是停留时长）
+        durs = []
+        for u, first in self.user_first.items():
+            last = self.user_last.get(u, first)
+            if last >= first:
+                durs.append(last - first)
+
+        intents = Counter(d.intent.label for d in items if d.msg_kind == "chat")
+        sends = Counter(d.send_result for d in items)
+
+        return {
+            "uptime_s": int(time.time() - self.started_at),
+            "total_msgs": total,
+            "by_kind": dict(by_kind),
+            "by_intent": dict(intents),
+            "by_intent_cn": {
+                INTENT_LABELS.get(k, k): v for k, v in intents.items()
+            },
+            "by_send_result": dict(sends),
+            # ---- 指标 1
+            "need_reply": len(need),
+            "answered": len(answered),
+            "blocked": len(blocked),
+            "blocked_all": len(blocked_all),
+            "auto_reply_rate": (len(answered) / len(need) * 100) if need else None,
+            "block_dist": dict(Counter(d.gate.blocked_by for d in blocked if d.gate.blocked_by)),
+            # ---- 指标 2 延迟
+            "lat_p50": round(percentile(lat, 50), 1),
+            "lat_p95": round(percentile(lat, 95), 1),
+            "lat_max": round(max(lat), 1) if lat else 0,
+            "lat_breakdown": {
+                "classify_p50": round(percentile(lat_cls, 50), 1),
+                "generate_p50": round(percentile(lat_gen, 50), 1),
+                "send_p50": round(percentile(lat_snd, 50), 1),
+            },
+            # ---- 指标 3 互动（代理）
+            "reaction_rate": (len(reaction_num) / len(reaction_denom) * 100) if reaction_denom else None,
+            "reaction_denom": len(reaction_denom),
+            # ---- 代理指标：会话持续度
+            "session_dur_p50": round(percentile(durs, 50), 1) if durs else 0,
+            "session_dur_p90": round(percentile(durs, 90), 1) if durs else 0,
+            "active_users": len(self.user_first),
+        }
+
+    def timeseries(self, buckets: int | None = None, bucket_sec: int | None = None) -> dict:
+        """按时间桶聚合，给看板画折线。
+
+        桶宽固定 5 秒，桶数跟着运行时长走（12~60 格）。早先按运行时长倒推桶宽，
+        开播 1 分钟就变成 1 秒一格，图上是一排锯齿加上大片空白，看着像坏了。
+        现在是：刚开播 12 格铺满整张图，跑久了最多 60 格（5 分钟窗口）。
+        """
+        if bucket_sec is None:
+            bucket_sec = 5
+        if buckets is None:
+            uptime = max(1.0, time.time() - self.started_at)
+            buckets = int(min(60, max(12, math.ceil(uptime / bucket_sec))))
+        now_ms = int(time.time() * 1000)
+        span = buckets * bucket_sec * 1000
+        start = now_ms - span
+        labels, msgs, replies, blockeds, enters = [], [], [], [], []
+        for i in range(buckets):
+            b0 = start + i * bucket_sec * 1000
+            b1 = b0 + bucket_sec * 1000
+            chunk = [d for d in self.decisions if b0 <= d.epoch_ms < b1]
+            labels.append(time.strftime("%H:%M:%S", time.localtime(b0 / 1000)))
+            msgs.append(sum(1 for d in chunk if d.msg_kind == "chat"))
+            replies.append(sum(1 for d in chunk if d.sent))
+            blockeds.append(sum(1 for d in chunk if d.gate and not d.gate.passed))
+            enters.append(sum(1 for d in chunk if d.msg_kind == "enter"))
+        return {"labels": labels, "msgs": msgs, "replies": replies, "blocked": blockeds,
+                "enters": enters, "bucket_sec": bucket_sec}
+
+    def latest(self, n: int = 50) -> list[dict]:
+        return [d.compact() for d in list(self.decisions)[-n:]][::-1]
+
+    def top_questions(self, n: int = 8) -> list[dict]:
+        c = Counter()
+        for d in self.decisions:
+            if d.intent.label == "product_qa" and d.reply and d.reply.kb_hit:
+                c[d.reply.kb_hit] += 1
+        return [{"key": k, "count": v} for k, v in c.most_common(n)]
+
+    def silence_sec(self) -> float:
+        chats = [d.epoch_ms for d in self.decisions if d.msg_kind == "chat"]
+        if not chats:
+            return time.time() - self.started_at
+        return time.time() - max(chats) / 1000.0

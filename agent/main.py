@@ -1,0 +1,244 @@
+# -*- coding: utf-8 -*-
+"""把弹幕监听、Agent 流水线、看板拼起来。
+
+两种模式：
+  --demo      假弹幕跑一遍（不用浏览器，答辩演示/调参用）
+  默认        真连直播间
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from agent.config import Config, DATA_DIR          # noqa: E402
+from agent.audit import AuditLog                    # noqa: E402
+from agent.console import ConsoleServer           # noqa: E402
+from agent.core import AgentCore                  # noqa: E402
+from agent.metrics import Metrics                 # noqa: E402
+from agent.stats import LiveStats, SimulatedBusiness, StatsHub  # noqa: E402
+
+
+# ---------------------------------------------------------------- 假弹幕
+
+DEMO_LINES = [
+    "这个咖啡多少钱", "咖啡液怎么卖", "还有货吗", "几盒装啊", "什么时候发货",
+    "能退吗", "主播你好", "谢谢主播讲这么细", "关注了", "哈哈哈",
+    "666", "主播好看", "空气炸锅多少钱", "炸锅多大的", "这个材质安全吗",
+    "乳胶枕什么规格", "枕头还有吗", "奶昔怎么买", "哪天下单划算",
+    "上链接", "库存告急别刷了", "给个优惠券呗", "包邮吗",
+    "这主播真垃圾", "骗子退钱", "我要举报", "加微信聊聊",
+    "主播哪里人", "背景音乐叫什么", "你也玩这个游戏吗",
+    "今天天气不错", "晚饭吃啥", "隔壁卖得比你便宜",
+    "冷萃咖啡能直接喝吗", "炸锅能烤蛋糕吗", "枕头会不会塌",
+    "买两盒送什么", "怎么拍", "小黄车在哪", "秒杀还有几单",
+]
+DEMO_USERS = ["小满", "阿离", "晚风", "橘子汽水", "老谢", "叶小龙", "白露",
+              "陈杰炜", "一只猫", "糖不甜", "路过的", "慢慢来"]
+
+
+class FakeMsg:
+    """长得像 Danmaku，够 AgentCore 用。"""
+
+    def __init__(self, nickname: str, content: str, kind="chat"):
+        self.nickname = nickname
+        self.content = content
+        self.kind = kind
+        self.msg_kind = kind
+        self.ts = time.strftime("%H:%M:%S")
+        self.epoch_ms = int(time.time() * 1000)
+        self.room_id = "DEMO"
+        self.msg_id = f"demo-{self.epoch_ms}-{random.randint(0,9999)}"
+        self.raw = content
+        self.latency_ms = 0
+
+
+def demo_feed(core: AgentCore, mode: str = "mixed", interval: float = 1.2, stop: threading.Event | None = None):
+    """往 core 里灌假弹幕。"""
+    rng = random.Random(20241127)
+    while not (stop and stop.is_set()):
+        kind = "chat"
+        if mode == "mixed" and rng.random() < 0.25:
+            kind = rng.choice(["enter", "like"])
+        if kind == "enter":
+            core.handle_message(FakeMsg(rng.choice(DEMO_USERS), "来了", "enter"))
+        elif kind == "like":
+            core.handle_message(FakeMsg(rng.choice(DEMO_USERS), "点亮了", "like"))
+        else:
+            core.handle_message(FakeMsg(rng.choice(DEMO_USERS), rng.choice(DEMO_LINES), "chat"))
+        time.sleep(max(0.05, interval + rng.uniform(-0.35, 0.55)))
+
+
+# ---------------------------------------------------------------- 组装
+
+def build(cfg: Config, page_provider=None, llm=None, seed=None,
+          audit=None) -> tuple[AgentCore, StatsHub]:
+    core = AgentCore(cfg, llm=llm, seed=seed, audit=audit)
+    core.page_provider = page_provider
+    live = LiveStats(page_provider=page_provider)
+    biz = SimulatedBusiness(seed=seed)
+    hub = StatsHub(live, biz)
+    return core, hub
+
+
+def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config):
+    def get_state() -> dict:
+        snap = core.snapshot()
+        stats = hub.poll()
+        snap["stats"] = stats
+        snap["recent"] = core.metrics.latest(40)
+        snap["trend"] = core.metrics.timeseries()
+        snap["events"] = list(core.metrics.events)
+        snap["silence_sec"] = round(core.metrics.silence_sec(), 1)
+        snap["top_questions"] = core.metrics.top_questions(8)
+        # 告警
+        alerts = []
+        sil = snap["silence_sec"]
+        if sil > cfg.alert_silence_sec:
+            alerts.append({"level": "warn", "t": time.strftime("%H:%M:%S"),
+                           "title": "无弹幕", "detail": f"{sil:.0f}s 没有聊天弹幕"})
+        if stats.get("live", {}).get("online") is None:
+            alerts.append({"level": "info", "t": time.strftime("%H:%M:%S"),
+                           "title": "在线人数未取到", "detail": "页面选择器未命中，显示为 —"})
+        snap["alerts"] = alerts
+        return snap
+    return get_state
+
+
+def make_control_fn(core: AgentCore):
+    def on_control(body: dict) -> dict:
+        if "paused" in body:
+            core.set_paused(bool(body["paused"]))
+        return {"ok": True, "paused": core.paused}
+    return on_control
+
+
+# ---------------------------------------------------------------- 入口
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="抖音直播中控 Agent 中控台")
+    ap.add_argument("room", nargs="?", default=None, help="直播间号，默认用配置里的")
+    ap.add_argument("--port", type=int, default=None, help="看板端口，默认 8902")
+    ap.add_argument("--demo", action="store_true", help="假弹幕演示模式（不连浏览器）")
+    ap.add_argument("--demo-speed", type=float, default=1.2, help="假弹幕间隔秒")
+    ap.add_argument("--duration", type=float, default=0, help="跑多久后自动退出，0=一直跑")
+    ap.add_argument("--headless", action="store_true", help="无头浏览器")
+    ap.add_argument("--user-data", default=None, help="Chrome 用户数据目录")
+    ap.add_argument("--live-send", action="store_true", help="真的发送（默认演练）")
+    ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
+    ap.add_argument("--audit", default=None,
+                    help="审计 CSV 路径，默认 agent/data/audit_<时间>.csv")
+    ap.add_argument("--no-audit", action="store_true", help="不写审计文件")
+    args = ap.parse_args(argv)
+
+    cfg = Config.load()
+    persist = False
+    if args.room:
+        cfg.room_id = args.room
+        persist = True
+    if args.port:
+        cfg.http_port = args.port
+        persist = True
+    if args.live_send:
+        cfg.send.mode = "live"
+        persist = True
+    if args.demo:
+        # 演示模式放宽风控，否则假弹幕一进来就被频率闸挡光，看板全是 0。
+        # 这些覆盖只在内存里生效，不写回配置文件——免得演练一次把线上参数带歪。
+        cfg.risk.global_capacity = 20
+        cfg.risk.global_refill_sec = 0.8
+        cfg.risk.user_capacity = 3
+        cfg.risk.user_refill_sec = 6.0
+        cfg.risk.cooldown_sec = 8.0
+    if persist:
+        cfg.save()
+
+    stop = threading.Event()
+    listener = None
+    page_provider = None
+
+    # 审计：默认开，一场一个文件。写盘失败不该拦着直播，所以是 best-effort。
+    if args.no_audit:
+        audit = AuditLog(enabled=False)
+    else:
+        try:
+            audit = AuditLog(path=args.audit)
+            print(f"[audit] 审计文件：{audit.path}")
+        except Exception as e:
+            print(f"[audit] 打不开审计文件（{e}），本次只跑不落盘")
+            audit = None
+
+    if args.demo:
+        core, hub = build(cfg, page_provider=None, seed=7, audit=audit)
+        print("[demo] 假弹幕演示模式，不连接浏览器")
+    else:
+        # 延迟导入，demo 模式下不需要 DrissionPage
+        from douyin_danmaku import DanmakuListener
+
+        listener = DanmakuListener(room=cfg.room_id, headless=args.headless,
+                                   user_data=args.user_data, verbose=True)
+
+        def page_provider():
+            return getattr(listener, "page", None)
+
+        core, hub = build(cfg, page_provider=page_provider, audit=audit)
+        listener.on_message(lambda m: core.handle_message(m))
+        listener.start()
+        print(f"[live] 监听房间 {cfg.room_id}")
+
+    server = ConsoleServer(make_state_fn(core, hub, cfg), make_control_fn(core),
+                           port=cfg.http_port).start()
+    url = server.url
+    print(f"[console] 中控台已启动：{url}")
+    print(f"[console] 发送模式：{cfg.send.mode}（{'真实发送' if cfg.send.mode=='live' else '演练，只上屏'}）")
+
+    if not args.no_open:
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    if args.demo:
+        t = threading.Thread(target=demo_feed,
+                             args=(core, "mixed", args.demo_speed, stop),
+                             daemon=True, name="demo-feed")
+        t.start()
+
+    t0 = time.time()
+    try:
+        while not stop.is_set():
+            time.sleep(0.5)
+            if args.duration and time.time() - t0 > args.duration:
+                break
+    except KeyboardInterrupt:
+        print("\n[exit] 收到 Ctrl+C")
+    finally:
+        stop.set()
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+        server.stop()
+        if audit is not None:
+            audit.close()
+
+    s = core.metrics.summary()
+    print(f"\n[summary] 总弹幕 {s['total_msgs']} · 需回 {s['need_reply']} · "
+          f"已答 {s['answered']} · 自动应答率 "
+          f"{('%.1f%%' % s['auto_reply_rate']) if s['auto_reply_rate'] is not None else '—'}")
+    print(f"[summary] 延迟 p50 {s['lat_p50']}ms / p95 {s['lat_p95']}ms")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
