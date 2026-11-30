@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""中控台。一个 HTTP 服务，页面自刷新，不需要前端构建。"""
+"""中控台。一个 HTTP 服务，页面自刷新，不需要前端构建。
+
+版式对齐快手创作者后台的「直播中控」：左侧流量转化/流量分析/违规提醒，
+中间直播热度 + 活跃观众动态，右侧礼物记录 + 互动评论。
+所有数字都来自弹幕流或页面 DOM，拿不到的显示「—」，不编。
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 
 
 # ---------------------------------------------------------------- 页面
@@ -21,425 +26,398 @@ PAGE = r"""<!doctype html>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
-  --bg:#0d1017; --panel:#151a24; --panel2:#1b2230; --line:#252d3d;
-  --txt:#dfe6f3; --dim:#7d8899; --acc:#4d9dff; --ok:#38d39f; --warn:#ffb340;
-  --bad:#ff5d6c; --purple:#a77bff;
+  --bg:#f4f5f7; --card:#fff; --line:#eceef1; --txt:#1f2329; --sub:#8a919f;
+  --weak:#aeb4bf; --red:#fe2c55; --orange:#ff8f1f; --blue:#2f7bff;
+  --purple:#8b5cf6; --green:#00b578; --pink:#ff5d6c;
 }
-body{background:var(--bg);color:var(--txt);font:13px/1.5 -apple-system,"Microsoft YaHei",sans-serif;
-  padding:12px;height:100vh;overflow:hidden;display:flex;flex-direction:column;gap:10px}
-.hd{display:flex;align-items:center;gap:14px;flex:0 0 auto}
-.hd h1{font-size:16px;font-weight:600;letter-spacing:.5px}
-.tag{font-size:11px;padding:2px 8px;border-radius:20px;background:var(--panel2);color:var(--dim)}
-.tag.live{background:rgba(56,211,159,.15);color:var(--ok)}
-a.tag{text-decoration:none;cursor:pointer}
-a.tag:hover{background:rgba(90,140,255,.18);color:#a9c2ff}
-.tag.dry{background:rgba(255,179,64,.15);color:var(--warn)}
-.tag.shadow{background:rgba(150,120,255,.18);color:#b6a6ff}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;
-  margin-right:5px;animation:bl 1.6s infinite}
-@keyframes bl{50%{opacity:.25}}
-.spacer{flex:1}
-button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);
-  padding:6px 14px;border-radius:7px;cursor:pointer;font-size:12px;font-family:inherit}
-button:hover{background:#232c3d;border-color:#33405a}
-button.warn{color:var(--warn);border-color:rgba(255,179,64,.35)}
-button.ok{color:var(--ok);border-color:rgba(56,211,159,.35)}
+body{background:var(--bg);color:var(--txt);font:12px/1.5 -apple-system,"Microsoft YaHei",sans-serif;
+  height:100vh;overflow:hidden;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#fff;
+  border-bottom:1px solid var(--line);flex:0 0 auto}
+.brand{font-size:14px;font-weight:600;margin-right:6px}
+.chip{font-size:11px;color:var(--sub);background:#f4f5f7;border-radius:12px;padding:2px 9px}
+.chip.live{background:rgba(0,181,120,.12);color:var(--green)}
+.chip.shadow{background:rgba(139,92,246,.12);color:var(--purple)}
+a.chip{text-decoration:none;cursor:pointer}
+a.chip:hover{color:var(--blue)}
+.grow{flex:1}
+button{font-family:inherit;font-size:11px;border:1px solid var(--line);background:#fff;
+  color:var(--txt);border-radius:6px;padding:4px 10px;cursor:pointer}
+button:hover{border-color:#dfe3e8}
+button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 
-.grid{display:grid;gap:10px;flex:1;min-height:0;
-  grid-template-columns: 1fr 1fr 380px;
-  grid-template-rows: auto 1fr;
-  grid-template-areas: "kpi kpi side" "mid mid side";}
-@media(max-width:1400px){.grid{grid-template-columns:1fr 360px;
-  grid-template-areas:"kpi side" "mid side";}}
-@media(max-width:1000px){body{height:auto;overflow:auto}
-  .grid{display:flex;flex-direction:column}}
+.layout{flex:1;min-height:0;display:grid;gap:10px;padding:10px;
+  grid-template-columns:206px minmax(0,1fr) 206px}
+@media(max-width:1180px){.layout{grid-template-columns:206px minmax(0,1fr)}}
+@media(max-width:900px){body{overflow:auto;height:auto}
+  .layout{grid-template-columns:1fr;height:auto}}
+.col{display:flex;flex-direction:column;gap:10px;min-height:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:10px;display:flex;flex-direction:column;min-height:0}
+.card.flex{flex:1}
+.chd{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex:0 0 auto}
+.chd h3{font-size:13px;font-weight:600}
+.cnt{font-size:11px;color:var(--weak);font-weight:400}
+.pill{font-size:10px;color:var(--blue);background:rgba(47,123,255,.1);
+  border-radius:9px;padding:1px 7px}
+.link{font-size:11px;color:var(--sub);background:none;border:0;padding:0;cursor:pointer}
+.link:hover{color:var(--blue)}
+.tabs{display:flex;gap:2px;margin-left:auto;background:#f4f5f7;border-radius:6px;padding:2px}
+.tab{border:0;background:none;color:var(--sub);padding:2px 8px;border-radius:4px;font-size:11px}
+.tab.on{background:#fff;color:var(--txt);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.empty{color:var(--weak);font-size:12px;text-align:center;padding:22px 0}
 
-.kpi{grid-area:kpi;display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
-@media(max-width:1400px){.kpi{grid-template-columns:repeat(3,1fr)}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
-.card h2{font-size:11px;color:var(--dim);font-weight:500;letter-spacing:.6px;margin-bottom:8px;
-  text-transform:uppercase;display:flex;align-items:center;gap:6px}
-.big{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
-.big small{font-size:12px;color:var(--dim);font-weight:400;margin-left:3px}
-.sub{font-size:11px;color:var(--dim);margin-top:5px}
-.proxy{font-size:10px;color:var(--warn);margin-top:4px;opacity:.85}
+/* 左：流量转化 */
+.conv{display:flex;flex-direction:column;gap:10px;padding:2px 0 4px}
+.crow{display:flex;align-items:center;gap:6px}
+.cl{flex:1;color:var(--sub)}
+.ck{color:var(--weak);font-size:11px}
+.crow b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.note{font-size:10px;color:var(--weak);margin-top:2px}
 
-.mid{grid-area:mid;display:grid;grid-template-columns:1fr 1fr;gap:10px;min-height:0}
-@media(max-width:1400px){.mid{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
-.chartcard{display:flex;flex-direction:column;min-height:0}
-canvas{width:100%;flex:1;min-height:0;display:block}
+/* 左：流量分析 */
+.dough{flex:0 0 128px;display:flex;align-items:center;justify-content:center}
+.dough canvas{width:118px;height:118px}
+.legend{display:flex;flex-direction:column;gap:5px}
+.lg{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--sub)}
+.lg i{width:7px;height:7px;border-radius:2px;flex:0 0 auto}
+.lg b{margin-left:auto;color:var(--txt);font-weight:500;font-variant-numeric:tabular-nums}
 
-.side{grid-area:side;display:flex;flex-direction:column;gap:10px;min-height:0}
-.feed{flex:1;min-height:0;display:flex;flex-direction:column}
-.feedlist{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px}
-.feedlist::-webkit-scrollbar{width:5px}
-.feedlist::-webkit-scrollbar-thumb{background:#2b3546;border-radius:3px}
+/* 中：直播热度 */
+.heat{flex:1.25}
+.heat-body{display:flex;gap:12px;flex:0 0 auto}
+.thumb{width:126px;height:150px;border-radius:8px;flex:0 0 auto;position:relative;
+  background:linear-gradient(160deg,#4a2c33,#2a2024 60%,#1d1a1c);
+  display:flex;align-items:center;justify-content:center;overflow:hidden}
+.thumb span{color:rgba(255,255,255,.72);font-size:11px;text-align:center;padding:0 10px}
+.thumb.live::before{content:"";position:absolute;inset:0;
+  background:radial-gradient(circle at 30% 25%,rgba(255,120,90,.5),transparent 60%)}
+.metrics{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:6px 10px;align-content:start}
+.mcell{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ml{font-size:11px;color:var(--sub);white-space:nowrap}
+.mcell b{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mcell b.na{color:var(--weak);font-size:15px;font-weight:400}
+.trend-hd{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--txt);
+  margin:10px 0 4px;cursor:pointer;user-select:none}
+.chev{color:var(--weak);font-size:11px}
+.trend-wrap{flex:1;min-height:70px}
+.trend-wrap canvas{width:100%;height:100%;display:block}
+.trend-wrap.off{display:none}
 
-.item{background:var(--panel2);border-radius:7px;padding:7px 9px;border-left:2px solid var(--line)}
-@keyframes fade{from{opacity:0;transform:translateY(-3px)}}
-.item.qa{border-left-color:var(--acc)}
-.item.social{border-left-color:var(--purple)}
-.item.order{border-left-color:var(--warn)}
-.item.hostile{border-left-color:var(--bad)}
-.item.unknown{border-left-color:#3c4557}
-.item.chitchat{border-left-color:#5a6478}
-.row1{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);margin-bottom:3px}
-.nick{color:#9fb0c9;font-weight:500;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.badge{font-size:10px;padding:0 5px;border-radius:3px;background:#2a3346;color:#9aa8bf}
-.badge.sent{background:rgba(56,211,159,.16);color:var(--ok)}
-.badge.block{background:rgba(255,93,108,.14);color:var(--bad)}
-.badge.skip{background:#252d3d;color:#78839a}
-.badge.shadow{background:rgba(150,120,255,.16);color:#b6a6ff}
-.msg{font-size:12.5px;color:#c9d4e6;word-break:break-all}
-.rep{font-size:12px;color:var(--ok);margin-top:4px;padding-left:8px;border-left:1px solid rgba(56,211,159,.3);
-  word-break:break-all}
-.rep.rej{color:#8a94a8;border-left-color:#39445a}
-.why{font-size:10.5px;color:#6c7a91;margin-top:3px}
+/* 中：活跃观众动态 */
+.active{flex:1}
+.desc{font-size:11px;color:var(--sub);margin-bottom:8px}
+.lrow{display:flex;gap:6px;font-size:11px;color:var(--sub);margin-bottom:6px;line-height:1.4}
+.lrow em{font-style:normal;flex:0 0 auto}
+.tg{font-size:10px;border-radius:3px;padding:0 5px;flex:0 0 auto;line-height:16px}
+.tg.ok{background:rgba(0,181,120,.12);color:var(--green)}
+.tg.blue{background:rgba(47,123,255,.12);color:var(--blue)}
+.tg.warn{background:rgba(255,143,31,.14);color:var(--orange)}
+.tg.pink{background:rgba(254,44,85,.1);color:var(--red)}
+.tg.dim{background:#f1f2f4;color:var(--weak)}
+.list{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:0}
+.list::-webkit-scrollbar{width:4px}
+.list::-webkit-scrollbar-thumb{background:#dfe3e8;border-radius:2px}
+.list.short{flex:1;max-height:96px}
+.urow{display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px dashed #f0f2f5}
+.urow:last-child{border-bottom:0}
+.uname{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3a4048}
+.udesc{color:var(--weak);font-size:10.5px;margin-left:auto;white-space:nowrap}
 
-.gauges{display:flex;flex-direction:column;gap:7px}
-.g{display:flex;align-items:center;gap:8px;font-size:11.5px}
-.gname{width:72px;color:var(--dim);flex:0 0 auto}
-.gbar{flex:1;height:5px;background:#222b3a;border-radius:3px;overflow:hidden}
-.gfill{height:100%;border-radius:3px;transition:width .4s}
-.gval{width:52px;text-align:right;font-variant-numeric:tabular-nums;color:#aab8cc;flex:0 0 auto}
-
-.logs{max-height:104px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:11px}
-.log{display:flex;gap:6px;color:var(--dim)}
-.log .t{color:#586375;flex:0 0 auto}
-.log.alert{color:var(--bad)}
-.log.warn{color:var(--warn)}
-.log.info{color:#8fa3bf}
-
-.funnel{display:flex;flex-direction:column;gap:6px}
-.fs{display:flex;align-items:center;gap:8px;font-size:11px}
-.fsn{width:56px;color:var(--dim);flex:0 0 auto}
-.fsb{flex:1;height:16px;background:#1a2130;border-radius:3px;overflow:hidden}
-.fsf{height:100%;background:linear-gradient(90deg,#2f6fd0,#4d9dff);border-radius:3px;
-  transition:width .5s;display:flex;align-items:center;justify-content:flex-end;padding-right:6px;
-  font-size:10px;color:#cfe2ff}
-.simnote{font-size:10px;color:var(--warn);opacity:.9}
-.emptynote{color:#4d5769;font-size:12px;text-align:center;padding:16px}
-.split{display:flex;gap:10px}
-.split>div{flex:1}
+/* 右：礼物 / 评论 */
+.gitem{display:flex;gap:6px;padding:6px 0;border-bottom:1px dashed #f0f2f5;font-size:11px}
+.gitem:last-child{border-bottom:0}
+.gn{color:#3a4048;flex:0 0 auto;max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gt{color:var(--sub);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gm{color:var(--weak);flex:0 0 auto}
+.citem{padding:6px 0;border-bottom:1px dashed #f0f2f5;font-size:11px}
+.citem:last-child{border-bottom:0}
+.crow2{display:flex;gap:5px;align-items:baseline}
+.cn{color:#3a4048;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto}
+.ct{color:#5a626d;word-break:break-all}
+.crep{color:var(--green);margin-top:2px;font-size:10.5px;padding-left:6px;
+  border-left:1px solid rgba(0,181,120,.3);word-break:break-all}
+.vitem{padding:4px 0;font-size:11px;color:var(--pink);border-bottom:1px dashed #f0f2f5;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
 <body>
 
-<div class="hd">
-  <span class="dot"></span>
-  <h1>直播中控台</h1>
-  <span class="tag" id="roomTag">房间 —</span>
-  <span class="tag" id="modeTag">—</span>
-  <span class="tag" id="uptimeTag">0s</span>
-  <span class="spacer"></span>
-  <span class="tag" id="connTag">连接中</span>
-  <a id="auditBtn" class="tag" href="/audit.csv" download
-     title="下载本场审计 CSV（每一条弹幕一行）">导出审计</a>
-  <button id="pauseBtn" class="warn">暂停接管</button>
+<div class="top">
+  <span class="brand">直播中控台</span>
+  <span class="chip" id="room">房间 —</span>
+  <span class="chip" id="mode">—</span>
+  <span class="chip" id="uptime">0s</span>
+  <span class="grow"></span>
+  <span class="chip" id="conn">连接中</span>
+  <a class="chip" href="/audit.csv" download title="下载本场审计 CSV">导出审计</a>
+  <button id="pause" class="warn">暂停接管</button>
 </div>
 
-<div class="grid">
+<div class="layout">
 
-  <div class="kpi">
-    <div class="card">
-      <h2 id="k1t">自动应答率</h2>
-      <div class="big" id="k1">—<small>%</small></div>
-      <div class="sub" id="k1s">已答 0 / 需答 0</div>
-      <div class="proxy" id="k1b" style="display:none"></div>
-    </div>
-    <div class="card">
-      <h2>互动率（代理）</h2>
-      <div class="big" id="k2">—<small>%</small></div>
-      <div class="sub" id="k2s">30 秒内后续反应</div>
-      <div class="proxy">相关性代理 · 非因果</div>
-    </div>
-    <div class="card">
-      <h2>响应延迟 p50 / p95</h2>
-      <div class="big" id="k3">—<small>ms</small></div>
-      <div class="sub" id="k3s">分类 — · 生成 — · 发送 —</div>
-    </div>
-    <div class="card">
-      <h2>弹幕总量</h2>
-      <div class="big" id="k4">0</div>
-      <div class="sub" id="k4s">聊天 0 · 进场 0</div>
-      <div class="proxy" id="k4b">审计 —</div>
-    </div>
-    <div class="card">
-      <h2>在线人数</h2>
-      <div class="big" id="k5">—</div>
-      <div class="sub" id="k5s">点赞 —</div>
-    </div>
-    <div class="card">
-      <h2>GMV <span class="simnote">模拟</span></h2>
-      <div class="big" id="k6">¥0</div>
-      <div class="sub" id="k6s">0 单 · 客单 ¥0</div>
-    </div>
-  </div>
+  <aside class="col">
+    <section class="card">
+      <div class="chd"><h3>流量转化</h3>
+        <div class="tabs" id="trTabs">
+          <button class="tab on" data-v="min">1分钟</button>
+          <button class="tab" data-v="all">累计</button>
+        </div>
+      </div>
+      <div class="conv">
+        <div class="crow"><span class="cl">在线</span><span class="ck">在线人数</span><b id="cv1">—</b></div>
+        <div class="crow"><span class="cl">发言</span><span class="ck">发言率</span><b id="cv2">—</b></div>
+        <div class="crow"><span class="cl">停留</span><span class="ck">停留率*</span><b id="cv3">—</b></div>
+      </div>
+      <div class="note">* 停留用会话跨度代理，非真实停留时长</div>
+    </section>
 
-  <div class="mid">
-    <div class="card chartcard">
-      <h2>弹幕 / 回复趋势 <span class="simnote" id="tsRange"></span></h2>
-      <canvas id="c1"></canvas>
-    </div>
-    <div class="card chartcard">
-      <h2>意图分布</h2>
-      <canvas id="c2"></canvas>
-    </div>
-  </div>
+    <section class="card">
+      <div class="chd"><h3>流量分析</h3>
+        <div class="tabs" id="flTabs">
+          <button class="tab on" data-v="aud">观众占比</button>
+          <button class="tab" data-v="rev">礼物占比</button>
+        </div>
+      </div>
+      <div class="dough"><canvas id="dough" width="118" height="118"></canvas></div>
+      <div class="legend" id="dlegend"></div>
+    </section>
 
-  <div class="side">
-    <div class="card">
-      <h2>风控闸</h2>
-      <div class="gauges" id="gates"></div>
-    </div>
+    <section class="card">
+      <div class="chd"><h3>违规提醒 <span class="cnt" id="vioCnt">(0)</span></h3></div>
+      <div class="list short" id="vio"><div class="empty">暂无提醒</div></div>
+    </section>
+  </aside>
 
-    <div class="card">
-      <h2>转化漏斗 <span class="simnote">模拟</span></h2>
-      <div class="funnel" id="funnel"></div>
-    </div>
+  <main class="col">
+    <section class="card heat">
+      <div class="chd"><h3>直播热度</h3><span class="grow"></span>
+        <button class="link" id="heatInfo">设置</button></div>
+      <div class="heat-body">
+        <div class="thumb" id="thumb"><span id="thumbTxt">当前未开播</span></div>
+        <div class="metrics">
+          <div class="mcell"><span class="ml">在线人数</span><b id="m1">—</b></div>
+          <div class="mcell"><span class="ml">收获音浪</span><b id="m2" class="na">—</b></div>
+          <div class="mcell"><span class="ml">送礼人数</span><b id="m3">—</b></div>
+          <div class="mcell"><span class="ml">新增粉丝</span><b id="m4" class="na">—</b></div>
+          <div class="mcell"><span class="ml">评论人数</span><b id="m5">—</b></div>
+          <div class="mcell"><span class="ml">点赞次数</span><b id="m6">—</b></div>
+          <div class="mcell"><span class="ml">分享次数</span><b id="m7">—</b></div>
+          <div class="mcell"><span class="ml">加粉丝团</span><b id="m8" class="na">—</b></div>
+        </div>
+      </div>
+      <div class="trend-hd" id="trendHd">直播趋势图 <span class="chev" id="chev">⌃</span></div>
+      <div class="trend-wrap" id="trendWrap"><canvas id="trend"></canvas></div>
+    </section>
 
-    <div class="card">
-      <h2>事件与告警</h2>
-      <div class="logs" id="logs"></div>
-    </div>
+    <section class="card active">
+      <div class="chd"><h3>活跃观众动态</h3><span class="pill">在线观众</span>
+        <span class="grow"></span><button class="link">设置提醒规则</button></div>
+      <div class="desc">开播后展示活跃观众动态。以下标签由弹幕流估算，不是平台官方口径：</div>
+      <div class="lrow"><em class="tg ok">铁粉</em><span>互动 ≥5 次且跨度 ≥1 分钟。</span></div>
+      <div class="lrow"><em class="tg blue">活跃</em><span>最近 2 分钟内发过言。</span></div>
+      <div class="lrow"><em class="tg warn">即将流失</em><span>2–10 分钟前发过言，之后没再出现。</span></div>
+      <div class="lrow"><em class="tg dim">沉默</em><span>超过 10 分钟没说话。</span></div>
+      <div class="list grow" id="actives" style="margin-top:4px"><div class="empty">开播后可查看</div></div>
+    </section>
+  </main>
 
-    <div class="card feed">
-      <h2>实时弹幕流</h2>
-      <div class="feedlist" id="feed"><div class="emptynote">等待弹幕…</div></div>
-    </div>
-  </div>
+  <aside class="col">
+    <section class="card flex">
+      <div class="chd"><h3>礼物记录</h3>
+        <div class="tabs" id="giftTabs">
+          <button class="tab on" data-v="user">送礼对象</button>
+          <button class="tab" data-v="tip">打赏</button>
+        </div>
+      </div>
+      <div class="list grow" id="gifts"><div class="empty">开播后可查看</div></div>
+    </section>
+    <section class="card flex">
+      <div class="chd"><h3>互动评论</h3><span class="grow"></span><button class="link">设置</button></div>
+      <div class="list grow" id="comments"><div class="empty">开播后可查看</div></div>
+    </section>
+  </aside>
+
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const INTENT_CN = {product_qa:'商品咨询',social:'互动话术',order:'下单驱动',
-  chitchat:'闲聊玩梗',hostile:'恶意攻击',unknown:'未判定'};
-const INTENT_COLOR = {product_qa:'#4d9dff',social:'#a77bff',order:'#ffb340',
-  chitchat:'#5a6478',hostile:'#ff5d6c',unknown:'#3c4557'};
-const GATE_CN = {A:'白名单',B:'频率',C:'词表',D:'冷却'};
 const MODE_CN = {shadow:'只读模式', dry_run:'演练模式', live:'真实发送'};
+const st = {tr:'min', fl:'aud', gift:'user', trend:true};
+let last = null;
 
-let paused = false, lastFeedSeq = 0, seen = new Set();
-
-function fmtNum(n){ if(n===null||n===undefined) return '—';
-  return n>=10000 ? (n/10000).toFixed(1)+'万' : String(n); }
-function pct(v){ return v===null||v===undefined ? '—' : v.toFixed(1); }
+function fmt(n){
+  if(n===null||n===undefined||Number.isNaN(n)) return '—';
+  n = Number(n);
+  if(n>=1e8) return (n/1e8).toFixed(1)+'亿';
+  if(n>=1e4) return (n/1e4).toFixed(1)+'万';
+  return String(n);
+}
+function pct(a,b){ return (!b||b<=0) ? '—' : (a/b*100).toFixed(1)+'%'; }
+function esc(s){ return (s===null||s===undefined?'':String(s))
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+const _html = {};
+// 列表内容没变就不重写 DOM，滚动位置也不动，避免看起来像整页在刷新
+function setHTML(id, html){
+  if(_html[id] === html) return;
+  _html[id] = html;
+  const el = $(id), top = el.scrollTop;
+  el.innerHTML = html;
+  el.scrollTop = top;
+}
+function dur(s){ s=Math.floor(s||0);
+  if(s<60) return s+'s'; if(s<3600) return Math.floor(s/60)+'m';
+  return Math.floor(s/3600)+'h'+Math.floor(s%3600/60)+'m'; }
 
 async function tick(){
   try{
-    const r = await fetch('/api/state', {cache:'no-store'});
+    const r = await fetch('/api/state',{cache:'no-store'});
     const d = await r.json();
-    render(d);
-    $('connTag').textContent = '已连接';
-    $('connTag').className = 'tag live';
+    last = d; render(d);
+    $('conn').textContent='已连接'; $('conn').className='chip live';
   }catch(e){
-    $('connTag').textContent = '连接断开';
-    $('connTag').className = 'tag';
+    $('conn').textContent='连接断开'; $('conn').className='chip';
   }
 }
 
 function render(d){
-  const s = d.summary, side = d.stats || {};
-  $('roomTag').textContent = '房间 ' + (d.room_id||'—');
-  $('modeTag').textContent = MODE_CN[d.send_mode] || '演练模式';
-  $('modeTag').className = 'tag ' + (d.send_mode==='live'?'live':(d.send_mode==='shadow'?'shadow':'dry'));
-  $('uptimeTag').textContent = '运行 ' + dur(s.uptime_s);
-  $('pauseBtn').textContent = d.paused ? '恢复自动' : '暂停接管';
-  $('pauseBtn').className = d.paused ? 'ok' : 'warn';
+  const s = d.summary||{}, live = (d.stats||{}).live||{}, act = d.activity||{};
+  const mn = act.minute||{}, tt = act.totals||{};
+  $('room').textContent = '房间 ' + (d.room_id||'—').split('/').pop();
+  $('mode').textContent = MODE_CN[d.send_mode]||'—';
+  $('mode').className = 'chip ' + (d.send_mode==='live'?'live':(d.send_mode==='shadow'?'shadow':''));
+  $('uptime').textContent = '运行 ' + dur(s.uptime_s);
+  $('pause').textContent = d.paused ? '恢复自动' : '暂停接管';
+  $('pause').className = d.paused ? '' : 'warn';
 
-  // KPI 1 —— shadow 模式下主指标换成拟应答率（话术合格就算，跟发没发无关）
-  if(d.send_mode === 'shadow'){
-    $('k1t').textContent = '拟应答率';
-    $('k1').innerHTML = pct(s.draft_rate) + '<small>%</small>';
-    $('k1s').textContent = `拟答 ${s.drafted} / 需答 ${s.need_reply} · 真发 0（只读）`;
-  } else {
-    $('k1t').textContent = '自动应答率';
-    $('k1').innerHTML = pct(s.auto_reply_rate) + '<small>%</small>';
-    $('k1s').textContent = `已答 ${s.answered} / 需答 ${s.need_reply} · 拦截 ${s.blocked}`;
-  }
-  const bd = s.block_dist||{}; const bk = Object.keys(bd);
-  if(bk.length){
-    $('k1b').style.display='block';
-    $('k1b').textContent = '拦截分布 ' + bk.map(k=>`${GATE_CN[k]||k}:${bd[k]}`).join(' ');
-  } else $('k1b').style.display='none';
+  // ---- 直播热度
+  const online = live.online;
+  $('m1').textContent = fmt(online);
+  $('m3').textContent = fmt(tt.gift_users||0) || '—';
+  $('m5').textContent = fmt(tt.chat_users||0) || '—';
+  $('m6').textContent = live.likes!==null&&live.likes!==undefined ? fmt(live.likes) : fmt(tt.like||0);
+  $('m7').textContent = tt.share ? fmt(tt.share) : '—';
+  const notLive = (online===null||online===undefined) && !(mn.chat||0) && !(tt.chat||0);
+  const liveNow = !notLive;
+  const emptyGift = liveNow ? '暂无礼物' : '开播后可查看';
+  const emptyCmt = liveNow ? '暂无评论' : '开播后可查看';
+  const emptyAct = liveNow ? '暂无活跃观众' : '开播后可查看';
+  $('thumb').className = 'thumb' + (notLive?'':' live');
+  $('thumbTxt').textContent = notLive ? '当前未开播 / 未取到画面' : '实时画面';
 
-  // KPI 2
-  $('k2').innerHTML = pct(s.reaction_rate) + '<small>%</small>';
-  $('k2s').textContent = `样本 ${s.reaction_denom} 条已回复`;
+  drawTrend(d.trend, (d.stats||{}).online_series||[]);
 
-  // KPI 3
-  $('k3').innerHTML = `${s.lat_p50||0}<small> / ${s.lat_p95||0} ms</small>`;
-  const lb = s.lat_breakdown||{};
-  $('k3s').textContent = `分类 ${lb.classify_p50||0} · 生成 ${lb.generate_p50||0} · 发送 ${lb.send_p50||0}`;
+  // ---- 流量转化（快手不上报曝光/进场，用在线人数做分母，能不编就不编）
+  const chatU = st.tr==='min' ? (mn.chat_users||0) : (tt.chat_users||0);
+  $('cv1').textContent = fmt(online);
+  $('cv2').textContent = pct(chatU, online);
+  const us = act.active_users||[];
+  const stayed = us.filter(u=>u.span_s>=60).length;
+  $('cv3').textContent = us.length ? pct(stayed, us.length) : '—';
 
-  // KPI 4
-  $('k4').textContent = fmtNum(s.total_msgs);
-  const bk2 = s.by_kind||{};
-  $('k4s').textContent = `聊天 ${bk2.chat||0} · 进场 ${bk2.enter||0} · 点赞 ${bk2.like||0}`;
-  const au = d.audit || {};
-  if(au.enabled && au.path){
-    const nm = String(au.path).split(/[\\/]/).pop();
-    $('k4b').textContent = `审计 ${au.rows} 行 · ${nm}`;
-    $('k4b').style.display = 'block';
-  } else {
-    $('k4b').textContent = '审计未开启';
-    $('k4b').style.display = 'block';
-  }
+  // ---- 流量分析
+  drawDough(act);
 
-  // KPI 5
-  const live = side.live || {};
-  $('k5').textContent = live.online===null||live.online===undefined ? '—' : fmtNum(live.online);
-  $('k5').textContent += live.fresh ? '' : (live.online===null?'':' (旧)');
-  $('k5s').textContent = '点赞 ' + fmtNum(live.likes);
+  // ---- 活跃观众
+  setHTML('actives', us.length ? us.map(u=>    `<div class="urow"><span class="uname">${esc(u.nick)}</span>
+      <span class="tg ${u.level}">${u.tag}</span>
+      <span class="udesc">互动 ${u.count} 次 · ${u.ago_s}s 前</span></div>`).join('')
+    : `<div class="empty">${emptyAct}</div>`);
 
-  // KPI 6
-  const biz = side.business || {};
-  $('k6').textContent = '¥' + (biz.gmv||0).toLocaleString();
-  $('k6s').textContent = `${biz.orders||0} 单 · 客单 ¥${biz.auv||0}`;
+  // ---- 违规
+  const vs = act.violations||[];
+  $('vioCnt').textContent = '(' + vs.length + ')';
+  setHTML('vio', vs.length ? vs.map(v=>
+    `<div class="vitem" title="${esc(v.text)}">${esc(v.ts)} ${esc(v.nick)}：${esc(v.text)}</div>`).join('')
+    : '<div class="empty">暂无提醒</div>');
 
-  // 闸
-  const risk = d.risk || {};
-  const g = risk.global_bucket || {};
-  const blocks = risk.blocks || {};
-  const rows = [
-    {n:'A 意图白名单', v:1, cc:'#4d9dff'},
-    {n:'B 频率闸', v: g.capacity? g.tokens/g.capacity : 0, cc:'#38d39f',
-      t:`令牌 ${g.tokens||0}/${g.capacity||0}`},
-    {n:'C 词表审查', v:1, cc:'#a77bff'},
-    {n:'D 冷却期', v:1, cc:'#ffb340'},
-    {n:'小时额度', v: risk.hourly_max? 1-(risk.hourly_used||0)/risk.hourly_max : 0,
-      cc:'#ff5d6c', t:`${risk.hourly_used||0}/${risk.hourly_max||0}`},
-  ];
-  $('gates').innerHTML = rows.map(r=>{
-    const w = Math.max(0, Math.min(1, r.v))*100;
-    return `<div class="g"><span class="gname">${r.n}</span>
-      <span class="gbar"><span class="gfill" style="width:${w}%;background:${r.cc}"></span></span>
-      <span class="gval">${r.t||''}</span></div>`;
-  }).join('') + (Object.keys(blocks).length ?
-    `<div class="why" style="margin-top:2px">全部聊天累计拦截 ` +
-    Object.entries(blocks).map(([k,v])=>`${GATE_CN[k]||k}×${v}`).join(' · ') + `</div>` : '');
-
-  // 漏斗
-  const f = biz.funnel || [];
-  if(f.length){
-    const mx = Math.max(...f.map(x=>x.value)) || 1;
-    $('funnel').innerHTML = f.map(x=>{
-      const w = x.value/mx*100;
-      return `<div class="fs"><span class="fsn">${x.stage}</span>
-        <span class="fsb"><span class="fsf" style="width:${Math.max(w,8)}%">${fmtNum(x.value)}</span></span></div>`;
-    }).join('');
-  } else $('funnel').innerHTML = '<div class="emptynote">无数据</div>';
-
-  // 事件（把实时告警拼在最前面，否则页面上根本看不见告警）
-  const evs = (d.events||[]).slice(-14);
-  const als = (d.alerts||[]);
-  const allEv = als.map(a=>({...a, level:a.level==='info'?'info':a.level}))
-                   .concat(evs);
-  $('logs').innerHTML = allEv.length ? allEv.map(e=>
-    `<div class="log ${e.level}"><span class="t">${e.t}</span><span>${esc(e.title)}${
-      e.detail?'：'+esc(e.detail):''}</span></div>`).join('')
-    : '<div class="emptynote">暂无事件</div>';
-
-  // 弹幕流
-  const items = (d.recent||[]);
-  if(items.length){
-    if(items[0].seq !== lastFeedSeq || items.length !== seen.size){
-      const html = items.map(it=>itemHTML(it)).join('');
-      $('feed').innerHTML = html;
-      lastFeedSeq = items[0].seq;
-    }
+  // ---- 礼物
+  const gifts = act.gifts||[], rank = act.gift_rank||[];
+  if(st.gift==='user'){
+    setHTML('gifts', rank.length ? rank.map(g=>
+      `<div class="gitem"><span class="gn">${esc(g.nick)}</span>
+        <span class="gt">送礼</span><span class="gm">×${g.count}</span></div>`).join('')
+      : `<div class="empty">${emptyGift}</div>`);
+  }else{
+    setHTML('gifts', gifts.length ? gifts.map(g=>
+      `<div class="gitem"><span class="gn">${esc(g.nick)}</span>
+        <span class="gt">${esc(g.gift)}</span><span class="gm">${esc(g.ts)}</span></div>`).join('')
+      : `<div class="empty">${emptyGift}</div>`);
   }
 
-  // 图
-  drawTrend(d.trend, d.send_mode);
-  drawIntent(s.by_intent||{});
-  $('tsRange').textContent = d.trend ? `近 ${Math.round(d.trend.labels.length*d.trend.bucket_sec/60*10)/10} 分钟` : '';
+  // ---- 评论：优先用原始弹幕流（收到即显示），回复稍后补到同一条上
+  const cs = (d.feed && d.feed.length) ? d.feed : (act.comments||[]);
+  setHTML('comments', cs.length ? cs.map(c=>
+    `<div class="citem"><div class="crow2"><span class="cn">${esc(c.nick)}</span>
+      <span class="ct">${esc(c.text)}</span></div>
+      ${c.reply?`<div class="crep">↳ ${esc(c.reply)}</div>`:''}</div>`).join('')
+    : `<div class="empty">${emptyCmt}</div>`);
 }
 
-function itemHTML(it){
-  const cls = it.intent || 'unknown';
-  const RESULT_CN = {shadowed:'拟回复', skipped:'未回复', sent:'已发',
-                     send_failed:'发送失败', send_unverified:'未确认'};
-  const badge = it.sent ? `<span class="badge sent">已发</span>`
-    : it.blocked_by ? `<span class="badge block">${GATE_CN[it.blocked_by]||'闸'+it.blocked_by}拦</span>`
-    : it.send_result==='shadowed' ? `<span class="badge shadow">拟回复</span>`
-    : `<span class="badge skip">${RESULT_CN[it.send_result]||esc(it.send_result)}</span>`;
-  const rep = it.reply ? `<div class="rep ${it.sent?'':'rej'}">${esc(it.reply)}</div>` : '';
-  const why = (!it.sent && it.gate_reason) ? `<div class="why">${esc(it.gate_reason)}</div>` : '';
-  return `<div class="item ${cls}">
-    <div class="row1"><span class="nick">${esc(it.nick)}</span>
-      <span class="badge">${INTENT_CN[cls]||cls} ${(it.conf*100)|0}%</span>
-      ${badge}<span style="margin-left:auto">${it.lat}ms</span></div>
-    <div class="msg">${esc(it.text)}</div>${rep}${why}</div>`;
-}
-
-function dur(s){ s=Math.floor(s||0);
-  if(s<60) return s+'s';
-  if(s<3600) return Math.floor(s/60)+'m'+(s%60)+'s';
-  return Math.floor(s/3600)+'h'+Math.floor(s%3600/60)+'m'; }
-
-function esc(s){ return (s===null||s===undefined?'':String(s))
-  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-
-// ---------------- 折线
-function drawTrend(t, mode){
-  const cv = $('c1'); if(!t) return;
-  // 只读模式真发恒为 0，画「回复」是一条贴地的死线，改画「拟回复」
-  const shadow = mode === 'shadow';
-  const rep = (shadow && t.drafted) ? t.drafted : t.replies;
-  const repName = shadow ? '拟回复' : '回复';
-  fit(cv); const ctx = cv.getContext('2d');
-  const W = cv.clientWidth, H = cv.clientHeight;
+// ---------------- 趋势
+function drawTrend(t, onlineSeries){
+  const cv = $('trend');
+  if(!cv || $('trendWrap').classList.contains('off')) return;
+  fit(cv);
+  const ctx = cv.getContext('2d'), W = cv.clientWidth, H = cv.clientHeight;
   ctx.clearRect(0,0,W,H);
-  const P = {l:34,r:8,t:8,b:20};
-  const iw = W-P.l-P.r, ih = H-P.t-P.b;
-  const all = [...t.msgs, ...rep, ...(t.enters||[])];
-  const mx = Math.max(4, ...all);
-  const n = t.labels.length;
-
-  // 网格
-  ctx.strokeStyle='#1e2635'; ctx.lineWidth=1;
-  ctx.fillStyle='#5c6879'; ctx.font='10px sans-serif'; ctx.textAlign='right';
-  for(let i=0;i<=4;i++){
-    const y = P.t + ih*i/4;
-    ctx.beginPath(); ctx.moveTo(P.l,y); ctx.lineTo(W-P.r,y); ctx.stroke();
-    ctx.fillText(String(Math.round(mx*(1-i/4))), P.l-6, y+3);
+  if(!t || !t.labels || !t.labels.length){
+    ctx.fillStyle='#aeb4bf'; ctx.font='12px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('暂无数据', W/2, H/2); return;
   }
+  const P = {l:26,r:6,t:6,b:16}, iw = W-P.l-P.r, ih = H-P.t-P.b;
+  const n = t.labels.length;
+  const mx = Math.max(4, ...t.msgs, ...(t.enters||[]));
   const X = i => P.l + (n<=1?0:iw*i/(n-1));
   const Y = v => P.t + ih*(1-(v/mx));
 
-  // 柱：弹幕量
-  const bw = Math.max(1, iw/n*0.5);
-  ctx.fillStyle='rgba(77,157,255,.16)';
-  t.msgs.forEach((v,i)=>{ const h=ih*v/mx; ctx.fillRect(X(i)-bw/2, P.t+ih-h, bw, h); });
+  ctx.strokeStyle='#f0f2f5'; ctx.lineWidth=1;
+  ctx.fillStyle='#b7bdc7'; ctx.font='9px sans-serif'; ctx.textAlign='right';
+  for(let i=0;i<=3;i++){
+    const y = P.t + ih*i/3;
+    ctx.beginPath(); ctx.moveTo(P.l,y); ctx.lineTo(W-P.r,y); ctx.stroke();
+    ctx.fillText(String(Math.round(mx*(1-i/3))), P.l-4, y+3);
+  }
+  // 弹幕面积
+  ctx.beginPath(); ctx.moveTo(X(0), P.t+ih);
+  t.msgs.forEach((v,i)=>ctx.lineTo(X(i), Y(v)));
+  ctx.lineTo(X(n-1), P.t+ih); ctx.closePath();
+  const g = ctx.createLinearGradient(0,P.t,0,P.t+ih);
+  g.addColorStop(0,'rgba(254,44,85,.18)'); g.addColorStop(1,'rgba(254,44,85,0)');
+  ctx.fillStyle=g; ctx.fill();
+  line(ctx, t.msgs, X, Y, '#fe2c55', 1.4);
+  if(t.enters && t.enters.some(v=>v>0)) line(ctx, t.enters, X, Y, '#c9ced6', 1);
+  if(onlineSeries && onlineSeries.length>1){
+    const vals = onlineSeries.map(p=>p[1]);
+    const lo = Math.min(...vals), hi = Math.max(...vals), rng = Math.max(1, hi-lo);
+    const m = vals.length;
+    ctx.setLineDash([3,3]); ctx.strokeStyle='rgba(47,123,255,.6)'; ctx.lineWidth=1;
+    ctx.beginPath();
+    vals.forEach((v,i)=>{
+      const x = P.l + iw*i/(m-1), y = P.t + ih*(1-(v-lo)/rng);
+      i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+    });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
 
-  // 浅色线：进场量（真实直播间里进场远多于发言，不画出来会以为没人）
-  if(t.enters && t.enters.some(v=>v>0)) line(ctx, t.enters, X, Y, 'rgba(126,140,166,.75)', 1.1);
-
-  line(ctx, t.msgs, X, Y, '#4d9dff', 1.6);
-  line(ctx, rep, X, Y, '#38d39f', 1.8);
-
-  // 时间轴
-  ctx.fillStyle='#4d5769'; ctx.textAlign='center';
-  const steps = Math.min(6, n);
+  ctx.fillStyle='#b7bdc7'; ctx.textAlign='center';
+  const steps = Math.min(5, n);
   for(let i=0;i<steps;i++){
     const idx = Math.round(i*(n-1)/Math.max(1,steps-1));
-    ctx.fillText(t.labels[idx].slice(0,5), X(idx), H-5);
+    ctx.fillText(t.labels[idx].slice(3,8), X(idx), H-3);
   }
-  // 图例
-  ctx.textAlign='left'; ctx.font='10px sans-serif';
-  ctx.fillStyle='#4d9dff'; ctx.fillRect(P.l+2, P.t-1, 8, 2);
-  ctx.fillStyle='#8fa3bf'; ctx.fillText('聊天', P.l+13, P.t+3);
+  ctx.textAlign='left'; ctx.fillStyle='#fe2c55';
+  ctx.fillRect(P.l+2, P.t-1, 8, 2);
+  ctx.fillStyle='#8a919f'; ctx.font='9px sans-serif';
+  ctx.fillText('弹幕', P.l+13, P.t+3);
   if(t.enters && t.enters.some(v=>v>0)){
-    ctx.fillStyle='#7e8ca6'; ctx.fillRect(P.l+50, P.t-1, 8, 2);
-    ctx.fillStyle='#8fa3bf'; ctx.fillText('进场', P.l+61, P.t+3);
-    ctx.fillStyle = shadow ? '#b6a6ff' : '#38d39f';
-    ctx.fillRect(P.l+98, P.t-1, 8, 2);
-    ctx.fillStyle='#8fa3bf'; ctx.fillText(repName, P.l+109, P.t+3);
-  } else {
-    ctx.fillStyle = shadow ? '#b6a6ff' : '#38d39f';
-    ctx.fillRect(P.l+50, P.t-1, 8, 2);
-    ctx.fillStyle='#8fa3bf'; ctx.fillText(repName, P.l+61, P.t+3);
+    ctx.fillStyle='#c9ced6'; ctx.fillRect(P.l+44, P.t-1, 8, 2);
+    ctx.fillStyle='#8a919f'; ctx.fillText('进场', P.l+55, P.t+3);
+  }
+  if(onlineSeries && onlineSeries.length>1){
+    ctx.fillStyle='#2f7bff'; ctx.fillRect(P.l+86, P.t-1, 8, 2);
+    ctx.fillStyle='#8a919f'; ctx.fillText('在线(相对)', P.l+97, P.t+3);
   }
 }
 function line(ctx, arr, X, Y, color, w){
@@ -448,64 +426,84 @@ function line(ctx, arr, X, Y, color, w){
   ctx.stroke();
 }
 
-// ---------------- 意图环
-function drawIntent(byIntent){
-  const cv = $('c2'); fit(cv);
-  const ctx = cv.getContext('2d');
-  const W = cv.clientWidth, H = cv.clientHeight;
+// ---------------- 环图
+const COLORS = ['#ff8f1f','#2f7bff','#8b5cf6','#00b578','#ff5d6c','#c9ced6'];
+function drawDough(act){
+  const cv = $('dough'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
   ctx.clearRect(0,0,W,H);
-  const entries = Object.entries(byIntent).filter(([k,v])=>v>0);
+  let entries = [];
+  if(st.fl==='aud'){
+    const tt = act.totals||{};
+    entries = [
+      ['发言用户', tt.chat_users||0],
+      ['送礼用户', tt.gift_users||0],
+      ['点赞', tt.like||0],
+      ['进场', tt.enter||0],
+    ];
+  }else{
+    entries = (act.gift_rank||[]).slice(0,5).map(g=>[g.nick, g.count]);
+  }
+  entries = entries.filter(([,v])=>v>0);
   const total = entries.reduce((a,[,v])=>a+v,0);
-  if(!total){ ctx.fillStyle='#4d5769'; ctx.font='12px sans-serif'; ctx.textAlign='center';
-    ctx.fillText('暂无数据', W/2, H/2); return; }
-
-  const cx = Math.min(W*0.32, 110), cy = H/2, R = Math.min(cy*0.78, 68), r = R*0.58;
+  const cx=W/2, cy=H/2, R=52, r=34;
+  if(!total){
+    ctx.beginPath(); ctx.arc(cx,cy,(R+r)/2,0,Math.PI*2);
+    ctx.lineWidth=R-r; ctx.strokeStyle='#eef0f3'; ctx.stroke();
+    $('dlegend').innerHTML = '<div class="lg">暂无数据</div>';
+    return;
+  }
   let a = -Math.PI/2;
-  entries.sort((x,y)=>y[1]-x[1]);
-  entries.forEach(([k,v])=>{
+  entries.forEach(([k,v],i)=>{
     const ang = v/total*Math.PI*2;
-    ctx.beginPath();
-    ctx.arc(cx,cy,R,a,a+ang); ctx.arc(cx,cy,r,a+ang,a,true); ctx.closePath();
-    ctx.fillStyle = INTENT_COLOR[k]||'#3c4557'; ctx.fill();
+    ctx.beginPath(); ctx.arc(cx,cy,R,a,a+ang); ctx.arc(cx,cy,r,a+ang,a,true);
+    ctx.closePath(); ctx.fillStyle = COLORS[i%COLORS.length]; ctx.fill();
     a += ang;
   });
-  ctx.fillStyle='#dfe6f3'; ctx.textAlign='center';
-  ctx.font='600 17px sans-serif'; ctx.fillText(String(total), cx, cy+2);
-  ctx.font='9px sans-serif'; ctx.fillStyle='#6c7a91'; ctx.fillText('条', cx, cy+14);
-
-  // 图例
-  const lx = cx + R + 24;
-  ctx.textAlign='left';
-  entries.forEach(([k,v],i)=>{
-    const y = cy - entries.length*9 + i*19;
-    ctx.fillStyle = INTENT_COLOR[k]||'#3c4557';
-    ctx.fillRect(lx, y-6, 7, 7);
-    ctx.fillStyle='#aab8cc'; ctx.font='11px sans-serif';
-    ctx.fillText(`${INTENT_CN[k]||k}  ${v}`, lx+13, y);
-    ctx.fillStyle='#6c7a91';
-    ctx.fillText(`${(v/total*100).toFixed(0)}%`, lx+13+80, y);
-  });
+  $('dlegend').innerHTML = entries.map(([k,v],i)=>
+    `<div class="lg"><i style="background:${COLORS[i%COLORS.length]}"></i>${esc(k)}
+      <b>${(v/total*100).toFixed(0)}%</b></div>`).join('');
 }
 
 function fit(cv){
   const dpr = window.devicePixelRatio||1;
   const w = cv.clientWidth, h = cv.clientHeight;
-  if(cv.width !== w*dpr || cv.height !== h*dpr){
-    cv.width = w*dpr; cv.height = h*dpr;
+  if(cv.width!==Math.round(w*dpr) || cv.height!==Math.round(h*dpr)){
+    cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr);
     cv.getContext('2d').setTransform(dpr,0,0,dpr,0,0);
   }
 }
 
-$('pauseBtn').onclick = async ()=>{
-  const r = await fetch('/api/control', {method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({paused: !($('pauseBtn').textContent.includes('恢复'))})});
+// ---------------- 交互
+function bindTabs(id, key){
+  $(id).addEventListener('click', e=>{
+    const b = e.target.closest('.tab'); if(!b) return;
+    st[key] = b.dataset.v;
+    [...$(id).children].forEach(x=>x.classList.toggle('on', x===b));
+    if(last) render(last);
+  });
+}
+bindTabs('trTabs','tr'); bindTabs('flTabs','fl'); bindTabs('giftTabs','gift');
+
+$('trendHd').onclick = ()=>{
+  st.trend = !st.trend;
+  $('trendWrap').classList.toggle('off', !st.trend);
+  $('chev').textContent = st.trend ? '⌃' : '⌄';
+  if(last) render(last);
+};
+$('pause').onclick = async ()=>{
+  await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({paused: !(last&&last.paused)})});
   tick();
+};
+$('heatInfo').onclick = ()=>{
+  alert('在线人数/点赞来自页面；送礼人数、评论人数、分享次数来自弹幕流；\n'
+      + '收获音浪、新增粉丝、加粉丝团平台未提供，显示为「—」。');
 };
 
 tick();
-setInterval(tick, 1500);
-window.addEventListener('resize', ()=>{ tick(); });
+setInterval(tick, 700);
+window.addEventListener('resize', ()=>{ if(last) render(last); });
 </script>
 </body>
 </html>
@@ -547,7 +545,6 @@ def make_handler(get_state, on_control):
                 return self._send(200, json.dumps({"ok": True}).encode())
             if path == "/audit.csv":
                 # 直接把这一场的审计 CSV 甩下来，方便当场存档、丢进 Excel 复盘。
-                # 文件可能是几十万行，用流式读而不是整体进内存。
                 try:
                     st = get_state()
                     ap = ((st.get("audit") or {}).get("path"))

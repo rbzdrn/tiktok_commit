@@ -3,13 +3,14 @@
 各平台的采集器（抖音 / 快手）只负责「把 DOM 里的弹幕变成 Danmaku」，
 其余这些跟平台无关的东西都放这儿，免得两份代码各写一遍还写成两样。
 
-抖音版 `douyin_danmaku.py` 是独立自足的，暂时不依赖本文件——它已经跑通了，
-没有理由为了「架构好看」去动它。本文件是给新平台用的。
+抖音版 `douyin_danmaku.py` 自己实现了数据结构与输出管道，只有浏览器配置
+（`make_browser_options`）复用本文件——它现在是全仓库统一的 Edge/Chrome 入口。
 """
 from __future__ import annotations
 
 import csv
 import json
+import os
 import queue
 import threading
 import time
@@ -26,6 +27,56 @@ CSV_FIELDS = [
     "ts", "epoch_ms", "room_id", "msg_id", "kind",
     "nickname", "content", "raw", "latency_ms",
 ]
+
+EDGE_CANDIDATES = (
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+)
+
+
+def find_edge() -> str | None:
+    for p in EDGE_CANDIDATES:
+        if os.path.isfile(p):
+            return p
+    if os.name == "nt":
+        try:
+            import winreg
+
+            key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                p = winreg.QueryValueEx(k, "")[0]
+                if os.path.isfile(p):
+                    return p
+        except OSError:
+            pass
+    return None
+
+
+def make_browser_options(*, headless: bool = False, user_data: str | None = None,
+                         port: int | None = None, user_agent: str | None = None,
+                         prefer_edge: bool = True):
+    """各采集器统一的浏览器配置：优先 Edge，找不到再退回 Chrome。
+
+    办公室机器多数只装 Edge，写死 Chrome 路径会直接起不来。返回
+    (ChromiumOptions, 浏览器名)，调用方把名字打进日志，出问题好定位。
+    """
+    from DrissionPage import ChromiumOptions
+
+    co = ChromiumOptions()
+    edge = find_edge() if prefer_edge else None
+    if edge:
+        co.set_browser_path(edge)
+    co.set_argument("--disable-blink-features=AutomationControlled")
+    co.set_argument("--mute-audio")
+    if user_agent:
+        co.set_user_agent(user_agent)
+    if headless:
+        co.headless(True)
+    if user_data:
+        co.set_user_data_path(user_data)
+    if port:
+        co.set_local_port(port)
+    return co, ("edge" if edge else "chrome")
 
 
 @dataclass

@@ -1,11 +1,13 @@
 {
   "platform": "kuaishou",
-  "room_id": "https://live.kuaishou.com/u/Ty66699987",
+  "room_id": "https://live.kuaishou.com/u/3xz96kaifhw8ec4",
+  "self_nickname": "祈的祈呀",
   "http_port": 8935,
   "risk": {
     "auto_allowed": [
       "product_qa",
-      "social"
+      "social",
+      "order"
     ],
     "global_capacity": 20,
     "global_refill_sec": 0.8,
@@ -21,10 +23,11 @@
     "account": "main"
   },
   "llm": {
-    "enabled": false,
-    "base_url": "",
+    "enabled": true,
+    "classify": false,
+    "base_url": "https://api.deepseek.com/v1",
     "api_key_env": "DSH_LLM_KEY",
-    "model": "",
+    "model": "deepseek-chat",
     "timeout": 8.0
   },
   "alert_online_drop_pct": 20.0,

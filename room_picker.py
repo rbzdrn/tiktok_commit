@@ -25,6 +25,8 @@ import re
 import sys
 import time
 
+from danmaku_base import make_browser_options
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ROOMS_PATH = os.path.join(ROOT, "agent", "data", "rooms.json")
 
@@ -145,22 +147,22 @@ def scan(top_n: int = 8, secs: float = 20.0, headless: bool = False,
     0 条/分——看起来像采集器坏了，其实是自己把配额刷爆了（实测踩过）。
     一旦探到限流就整轮中止，别继续撞。
     """
-    from DrissionPage import ChromiumPage, ChromiumOptions
+    from DrissionPage import ChromiumPage
 
     def log(*a):
         if not quiet:
             print(*a, flush=True)
 
-    co = ChromiumOptions()
-    co.set_argument("--mute-audio")
+    co, name = make_browser_options(
+        headless=headless,
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+    )
     co.set_argument("--autoplay-policy=no-user-gesture-required")
     co.set_argument("--disable-background-timer-throttling")
-    co.set_user_agent(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    )
-    if headless:
-        co.headless(True)
+    log(f"[browser] {name}")
     page = ChromiumPage(co)
     try:
         page.get("https://live.kuaishou.com/")

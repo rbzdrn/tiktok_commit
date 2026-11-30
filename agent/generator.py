@@ -31,13 +31,53 @@ class Generator:
     # ---------------- 主入口
 
     def generate(self, text: str, intent: Intent, nickname: str) -> Reply | None:
-        if intent.label == "product_qa":
+        if intent.label == "order":
+            return self._urge(nickname)
+        if intent.label not in ("product_qa", "social"):
+            return None
+
+        # 知识库能命中就直接用模板：模型一次 1 秒左右，模板是毫秒级。
+        # 直播答疑/欢迎讲究即时，不能为了「说法好听」让观众等一秒。
+        if intent.label == "product_qa" and self._kb_hit(text) is not None:
             return self._product_qa(text, nickname)
         if intent.label == "social":
             return self._social(text, nickname)
-        if intent.label == "order":
-            return Reply("（促单节点：请主播口播）", "none", confidence=0.0)
+
+        # 模型兜底（当前不接 RAG，只带「正在讲的款」当上下文）；
+        # 接口不可用时自动退回模板，保证直播不中断。
+        if self.use_llm:
+            got = self._llm_reply(text, intent, nickname)
+            if got:
+                return Reply(got, "model", None, 0.6)
+
+        if intent.label == "product_qa":
+            return self._product_qa(text, nickname)
+        return self._social(text, nickname)
+
+    def _kb_hit(self, text: str):
+        named = kb.find_product(text)
+        if named is not None:
+            return kb.lookup(text, product=named)
+        if kb.looks_like_question(text):
+            return kb.lookup(text, product=self.current)
         return None
+
+    def _urge(self, nickname: str) -> Reply:
+        tmpl = self.rng.choice(kb.URGE_TEMPLATES)
+        return Reply(self._fill(tmpl, nickname or "宝子", self.current),
+                     "template", "order:urge", 0.9)
+
+    def _llm_reply(self, text: str, intent: Intent, nickname: str) -> str | None:
+        # 只有商品咨询才带「当前商品」；闲聊带上它，模型会硬塞推销
+        prod = self.current.name if intent.label == "product_qa" else ""
+        try:
+            got = self.llm.write_reply(text, context={
+                "nickname": nickname, "product": prod,
+            })
+        except Exception:
+            return None
+        got = self._clean(got or "")
+        return got if len(got) >= 2 else None
 
     def note_mention(self, text: str) -> None:
         """谁提到哪个商品，current 切过去。主链路每来一条弹幕都可以调。"""
@@ -71,14 +111,6 @@ class Generator:
                 return self._answer(hit, nickname, ctx_used=True)
 
         # 3) 都没命中：绝不瞎编
-        if self.use_llm:
-            try:
-                got = self.llm.write_reply(text, context={"nickname": nickname})
-                if got:
-                    return Reply(got, "model", None, 0.6)
-            except Exception:
-                pass
-
         names = "、".join(p.name for p in kb.PRODUCTS)
         return Reply(
             self.rng.choice(kb.CLARIFY_TEMPLATES).replace("{names}", names),

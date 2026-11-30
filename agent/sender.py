@@ -19,10 +19,12 @@ from dataclasses import dataclass
 from .config import SendConfig
 
 # 各平台直播间输入框的候选选择器（页面改版时往下补）
+# 快手实测（2026-11）：textarea[placeholder="说点什么吧..."]，
+# 父级 .comment-input，祖父级 .chat-actions；发送键是 div.submit-button。
 SEL_INPUT = {
     "kuaishou": [
-        "css:.chat-input",
-        "css:[class*='chat-input'] [contenteditable='true']",
+        "css:.comment-input textarea",
+        "css:textarea[placeholder*='说点什么']",
         "css:textarea",
         "css:[contenteditable='true']",
     ],
@@ -35,13 +37,11 @@ SEL_INPUT = {
 }
 SEL_SEND_BTN = {
     "kuaishou": [
-        "css:.chat-input-btn",
-        "css:[class*='send-btn']",
-        "css:button",
+        "css:.chat-actions .submit-button",
+        "css:.submit-button",
     ],
     "douyin": [
         "css:[class*='webcast-chatroom___send']",
-        "css:button",
     ],
 }
 SEL_CHAT_LIST = {
@@ -114,22 +114,33 @@ class LiveSender:
             except Exception:
                 pass
             el.input(text)
-            time.sleep(0.15)
+            time.sleep(0.2)
 
-            btn = self._find_btn(page)
-            if btn is not None:
-                btn.click()
-            else:
+            # 优先回车：textarea 原生提交路径，比点 div 稳；按键失败再退回点按钮
+            used = ""
+            try:
                 from DrissionPage.common import Keys
                 el.input(Keys.ENTER)
+                used = "enter"
+            except Exception:
+                used = ""
+            if not used:
+                btn = self._find_btn(page)
+                if btn is not None:
+                    btn.click()
+                    used = "click"
 
             # ---- 回读确认
             seen = self._verify(page, text)
             ms = self._ms(t0)
             if seen:
-                return SendResult(True, "sent", "回读确认成功", ms)
-            return SendResult(False, "send_unverified",
-                              f"{self.cfg.verify_timeout}s 内未在弹幕区回读到自己的消息", ms)
+                return SendResult(True, "sent", f"回读确认成功（{used}）", ms)
+            left = self._input_value(page)
+            return SendResult(
+                False, "send_unverified",
+                f"{self.cfg.verify_timeout}s 内未回读到；方式={used}；输入框残留={bool(left)}",
+                ms,
+            )
         except Exception as e:
             return SendResult(False, "send_failed", f"{type(e).__name__}: {e}", self._ms(t0))
 
@@ -162,6 +173,16 @@ class LiveSender:
             except Exception:
                 continue
         return None
+
+    def _input_value(self, page) -> str:
+        """读输入框当前内容，用来判断回车/点击到底有没有提交成功。"""
+        try:
+            return page.run_js(
+                "const t=document.querySelector('.comment-input textarea')"
+                "||document.querySelector('textarea'); return t?t.value:''"
+            ) or ""
+        except Exception:
+            return ""
 
     def _verify(self, page, text: str) -> bool:
         """在弹幕列表里找自己刚发的那句话。"""

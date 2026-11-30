@@ -20,11 +20,11 @@ from datetime import datetime
 from queue import Empty, Queue
 from typing import Callable
 
-from danmaku_base import CsvSink, Danmaku, JsonlSink, Stats, serve_http
+from danmaku_base import CsvSink, Danmaku, JsonlSink, Stats, make_browser_options, serve_http
 
 # ---------------------------------------------------------------- 配置
 
-DEFAULT_ROOM = "https://live.kuaishou.com/u/a359505891"
+DEFAULT_ROOM = "https://live.kuaishou.com/u/RU21999999"
 DEFAULT_DURATION = 0          # 0 = 一直跑
 DEFAULT_OUT = "danmaku_ks.csv"
 DRAIN_INTERVAL = 0.15
@@ -113,6 +113,10 @@ return (() => {
       return 'unknown';
     }
     if (/^来了$|来了$|进入直播间|加入了直播间/.test(body)) return 'enter';
+
+    // 快手把限流、公告这类提示也塞进聊天区，昵称固定是「系统消息」。
+    // 不单独归类的话，Agent 会把它当观众发言去回复，CSV 里也混进脏数据。
+    if (nick === '系统消息' || /请求过快/.test(raw || body)) return 'system';
 
     // 点赞：「月亮 ゜ 点亮了」这类，快手不放进聊天语义里，单独归类。
     // 不修的话它会当成 chat 进分类器，白占一次需应答名额。
@@ -396,16 +400,12 @@ class KuaishouListener:
     # ---------------------------------------------------------- 内部
 
     def _open(self):
-        from DrissionPage import ChromiumPage, ChromiumOptions
+        from DrissionPage import ChromiumPage
 
-        co = ChromiumOptions()
-        co.set_argument("--disable-blink-features=AutomationControlled")
-        co.set_argument("--mute-audio")
-        co.set_user_agent(USER_AGENT)
-        if self.headless:
-            co.headless(True)
-        if self.user_data:
-            co.set_user_data_path(self.user_data)
+        co, name = make_browser_options(
+            headless=self.headless, user_data=self.user_data, user_agent=USER_AGENT,
+        )
+        self._log(f"[browser] {name}")
         self._driver = co
         self._page = ChromiumPage(co)
         self._page.get(self.room)

@@ -67,6 +67,8 @@ from dataclasses import dataclass, asdict, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterator
+
+from danmaku_base import make_browser_options
 from urllib.parse import urlparse, parse_qs
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -459,16 +461,12 @@ class DanmakuListener:
         return True
 
     def _open_page(self) -> None:
-        co = ChromiumOptions()
-        co.set_argument("--disable-blink-features=AutomationControlled")
-        co.set_argument("--mute-audio")
+        co, name = make_browser_options(headless=self.headless, user_data=self.user_data)
         co.set_argument("--window-size=1500,950")
         co.set_argument("--no-first-run")
         co.set_argument("--no-default-browser-check")
-        if self.user_data:
-            co.set_user_data_path(self.user_data)
-        if self.headless:
-            co.headless(True)
+        if self.verbose:
+            print(f"[browser] {name}", file=sys.stderr)
         self._page = ChromiumPage(co)
         self._page.get(self.url)
         time.sleep(5)

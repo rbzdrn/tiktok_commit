@@ -20,9 +20,10 @@ from .sender import make_sender
 
 class AgentCore:
     def __init__(self, cfg: Config, llm=None, sender=None, seed: int | None = None,
-                 audit: AuditLog | None = None):
+                 audit: AuditLog | None = None, max_sends: int = 0):
         self.cfg = cfg
-        self.classifier = Classifier(llm=llm, enable_llm=cfg.llm.enabled)
+        self.classifier = Classifier(llm=llm,
+                                     enable_llm=cfg.llm.enabled and cfg.llm.classify)
         self.generator = Generator(llm=llm, use_llm=cfg.llm.enabled, seed=seed)
         self.risk = RiskEngine(cfg.risk)
         self.sender = sender or make_sender(cfg.send, platform=cfg.platform)
@@ -32,6 +33,12 @@ class AgentCore:
 
         self._seq = 0
         self._lock = threading.Lock()
+        # 测试用硬上限：达到 max_sends 次「实际尝试发送」后不再碰页面，0 表示不限制。
+        # 未回读成功的也算一次——它可能已经发出去了，不能当没发过。
+        self.max_sends = int(max_sends or 0)
+        self.sent_count = 0
+        self.attempt_count = 0
+        self._recent_sent: deque = deque(maxlen=50)
         self.page_provider: Callable | None = None   # 由 runner 注入，返回 DrissionPage 的 page
         self.paused = False
 
@@ -45,7 +52,9 @@ class AgentCore:
         （漏的往往正是「被拦截」这种最需要复盘的分支）。所以统一在出口处
         记一次，只记一次。
         """
+        self.metrics.feed_add(msg)
         d = self._process(msg)
+        self.metrics.feed_attach(d)
         if self.audit is not None:
             self.audit.write(d)
         return d
@@ -75,6 +84,13 @@ class AgentCore:
             gate=None,
         )
 
+        # 自己的发言会经 WS 回流，先排除，否则会自己回自己
+        if self._is_self_echo(d.nickname, text):
+            d.intent = Intent("unknown", 1.0, "自身发言回流")
+            d.send_result = "skipped"
+            self.metrics.add(d)
+            return d
+
         # 非聊天消息（进场/点赞/礼物）不进主链路，但进统计
         if kind != "chat":
             d.intent = Intent("social" if kind in ("enter", "like", "gift") else "unknown",
@@ -101,12 +117,9 @@ class AgentCore:
         except Exception:
             pass
 
-        # 促单信号：只上屏提醒主播，不发送
+        # 促单信号：上屏提醒主播，同时生成促单话术（是否真发由发送模式决定）
         if intent.label == "order":
-            d.send_result = "skipped"
             self.metrics.event("warn", "促单节点", f"{d.nickname}: {text}")
-            self.metrics.add(d)
-            return d
 
         # ---- 1.5 闸 A：意图白名单。先拦再生成，省一次生成，也让看板能说清被谁拦的
         gate_a = self.risk.check_intent(intent)
@@ -138,6 +151,14 @@ class AgentCore:
         final_text = gate.rewritten or reply.text
 
         # ---- 4. 发送
+        if self.max_sends and self.attempt_count >= self.max_sends:
+            self.risk.release(d.nickname)
+            d.send_result = "skipped"
+            self.metrics.event("warn", "已达发送上限",
+                               f"max_sends={self.max_sends}，不再发送")
+            self.metrics.add(d)
+            return d
+
         page = None
         if self.sender.mode == "live" and self.page_provider:
             try:
@@ -150,7 +171,12 @@ class AgentCore:
         d.sent = res.ok
         d.send_result = res.result
 
+        if res.result != "shadowed":
+            self.attempt_count += 1
+
         if res.ok:
+            self.sent_count += 1
+            self._recent_sent.append((time.time(), final_text))
             self.risk.commit(d.nickname)
             self.metrics.event("info", "已回复", f"@{d.nickname}：{final_text}")
         elif res.result == "shadowed":
@@ -166,6 +192,18 @@ class AgentCore:
         return d
 
     # ---------------------------------------------------------------- 控制
+
+    ECHO_WINDOW_SEC = 180.0
+
+    def _is_self_echo(self, nick: str, text: str) -> bool:
+        """自己的发言会从 WS 回流：昵称命中，或 3 分钟内发过的原文，都跳过。"""
+        me = (self.cfg.self_nickname or "").strip()
+        if me and (nick or "").strip() == me:
+            return True
+        now = time.time()
+        while self._recent_sent and now - self._recent_sent[0][0] > self.ECHO_WINDOW_SEC:
+            self._recent_sent.popleft()
+        return bool(text) and any(s == text for _, s in self._recent_sent)
 
     def set_paused(self, v: bool) -> None:
         self.paused = bool(v)

@@ -14,11 +14,14 @@ ks_*.csv
 csv/
 rooms.json
 agent/data/audit_*.csv
+agent/data/llm_key.txt
 
-# 本地调试留下的 Chrome profile（截图用，每个几十 MB）
+# 本地调试留下的 Chrome/Edge profile（截图用，每个几十 MB）
 .chrome-shot*/
 .chrome-*/
 .chrome*/
+.edge-*/
+.edge*/
 
 # IDE
 .idea/
@@ -26,6 +29,10 @@ agent/data/audit_*.csv
 
 # 开发期的一次性探测脚本（探 DOM 结构用的，结论已固化进采集器，不进库）
 probe_*.py
+_check*.py
+_find.py
+*.out
+ks_curl.txt
 
 # 临时日志（live_demo.txt / live_wzj2.txt 这类跑一遍就扔的输出）
 live_*.txt

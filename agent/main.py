@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from queue import Empty, Queue
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -23,6 +24,7 @@ from agent.config import Config, DATA_DIR          # noqa: E402
 from agent.audit import AuditLog                    # noqa: E402
 from agent.console import ConsoleServer           # noqa: E402
 from agent.core import AgentCore                  # noqa: E402
+from agent.llm import LLMClient                   # noqa: E402
 from agent.metrics import Metrics                 # noqa: E402
 from agent.stats import LiveStats, SimulatedBusiness, StatsHub  # noqa: E402
 
@@ -80,8 +82,8 @@ def demo_feed(core: AgentCore, mode: str = "mixed", interval: float = 1.2, stop:
 # ---------------------------------------------------------------- 组装
 
 def build(cfg: Config, page_provider=None, llm=None, seed=None,
-          audit=None) -> tuple[AgentCore, StatsHub]:
-    core = AgentCore(cfg, llm=llm, seed=seed, audit=audit)
+          audit=None, max_sends: int = 0) -> tuple[AgentCore, StatsHub]:
+    core = AgentCore(cfg, llm=llm, seed=seed, audit=audit, max_sends=max_sends)
     core.page_provider = page_provider
     live = LiveStats(page_provider=page_provider, platform=cfg.platform)
     biz = SimulatedBusiness(seed=seed)
@@ -89,8 +91,14 @@ def build(cfg: Config, page_provider=None, llm=None, seed=None,
     return core, hub
 
 
-def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config):
+def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener=None):
     def get_state() -> dict:
+        if listener is not None:
+            try:
+                hub.live.feed_numbers(getattr(listener, "watching", ""),
+                                      getattr(listener, "likes", ""))
+            except Exception:
+                pass
         snap = core.snapshot()
         stats = hub.poll()
         snap["stats"] = stats
@@ -99,6 +107,8 @@ def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config):
         snap["events"] = list(core.metrics.events)
         snap["silence_sec"] = round(core.metrics.silence_sec(), 1)
         snap["top_questions"] = core.metrics.top_questions(8)
+        snap["activity"] = core.metrics.activity()
+        snap["feed"] = core.metrics.feed_latest(40)
         # 告警
         alerts = []
         sil = snap["silence_sec"]
@@ -140,8 +150,12 @@ def main(argv=None):
     ap.add_argument("--demo-speed", type=float, default=1.2, help="假弹幕间隔秒")
     ap.add_argument("--duration", type=float, default=0, help="跑多久后自动退出，0=一直跑")
     ap.add_argument("--headless", action="store_true", help="无头浏览器")
-    ap.add_argument("--user-data", default=None, help="Chrome 用户数据目录")
+    ap.add_argument("--user-data", default=None, help="浏览器用户目录（WS 版默认 .edge-live）")
+    ap.add_argument("--source", choices=["ws", "dom"], default="ws",
+                    help="快手弹幕来源：ws=WebSocket 旁路（默认，毫秒级，需登录态），dom=页面轮询")
     ap.add_argument("--live-send", action="store_true", help="真的发送（默认演练）")
+    ap.add_argument("--max-sends", type=int, default=0,
+                    help="测试用：实际发送成功达到该条数后不再发送（0=不限制）")
     ap.add_argument("--shadow", action="store_true",
                     help="只读模式：生成话术但不发送（审核期/别人直播间用）")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
@@ -193,28 +207,77 @@ def main(argv=None):
             print(f"[audit] 打不开审计文件（{e}），本次只跑不落盘")
             audit = None
 
+    llm = None
+    if cfg.llm.enabled:
+        llm = LLMClient(cfg.llm)
+        if llm.ready:
+            print(f"[llm] 已启用：{cfg.llm.model} @ {cfg.llm.base_url}")
+        else:
+            print(f"[llm] 配置不全（base_url / model / 环境变量 {cfg.llm.api_key_env}），退回模板")
+            llm = None
+
     if args.demo:
-        core, hub = build(cfg, page_provider=None, seed=7, audit=audit)
+        core, hub = build(cfg, page_provider=None, llm=llm, seed=7, audit=audit,
+                          max_sends=args.max_sends)
         print("[demo] 假弹幕演示模式，不连接浏览器")
     else:
         # 延迟导入，demo 模式下不需要 DrissionPage
+        source = args.source
         if cfg.platform == "douyin":
             from douyin_danmaku import DanmakuListener
+
+            if source == "ws":
+                print("[live] 抖音暂无 WS 旁路版，改用 DOM 版")
+                source = "dom"
+        elif source == "ws":
+            from kuaishou_ws import KuaishouWSListener as DanmakuListener
         else:
             from kuaishou_danmaku import KuaishouListener as DanmakuListener
 
+        user_data = args.user_data
+        if source == "ws":
+            # 匿名浏览器会被快手判定「请求过快」，连 WebSocket 都不建；
+            # .edge-live 是登录过一次的专用配置目录（见 README/对话记录）
+            user_data = user_data or str(ROOT / ".edge-live")
+            if args.headless:
+                print("[live] WS 旁路在无头模式下容易拿不到流，建议去掉 --headless")
+
         listener = DanmakuListener(room=cfg.room_id, headless=args.headless,
-                                   user_data=args.user_data, verbose=True)
+                                   user_data=user_data, verbose=True)
+        if source == "ws":
+            print(f"[live] 弹幕来源：WS 旁路，浏览器配置 {user_data}")
 
         def page_provider():
             return getattr(listener, "page", None)
 
-        core, hub = build(cfg, page_provider=page_provider, audit=audit)
-        listener.on_message(lambda m: core.handle_message(m))
+        core, hub = build(cfg, page_provider=page_provider, llm=llm, audit=audit,
+                          max_sends=args.max_sends)
+        if source == "ws":
+            # 在线/点赞从 WS 帧里取，后台统计线程不要再碰页面
+            hub.live.page_provider = None
+
+        # 收与处解耦：WS 线程只入队，决策在 worker 里做。
+        # 否则模型一次调用 1–2 秒，弹幕一密就积压，延迟能涨到好几秒。
+        inbox: Queue = Queue(maxsize=5000)
+
+        def _consume():
+            while True:
+                try:
+                    msg = inbox.get(timeout=0.5)
+                except Empty:
+                    continue
+                try:
+                    core.handle_message(msg)
+                except Exception as e:
+                    print(f"[warn] 处理弹幕失败：{type(e).__name__}: {e}",
+                          file=sys.stderr, flush=True)
+
+        threading.Thread(target=_consume, daemon=True, name="agent-worker").start()
+        listener.on_message(lambda m: (not inbox.full()) and inbox.put_nowait(m))
         listener.start()
         print(f"[live] {cfg.platform} 监听 {cfg.room_id}")
 
-    server = ConsoleServer(make_state_fn(core, hub, cfg), make_control_fn(core),
+    server = ConsoleServer(make_state_fn(core, hub, cfg, listener), make_control_fn(core),
                            port=cfg.http_port).start()
     url = server.url
     print(f"[console] 中控台已启动：{url}")

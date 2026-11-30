@@ -43,6 +43,8 @@ class Metrics:
         self.pending_reaction: dict[int, tuple[float, str, float]] = {}
         # 事件流（给看板的告警与时间线）
         self.events: deque = deque(maxlen=500)
+        # 原始弹幕流：收到即入列，不等分类/生成完成，保证评论区实时
+        self.feed: deque = deque(maxlen=400)
 
     # ---------------- 写入
 
@@ -55,6 +57,32 @@ class Metrics:
 
         if d.sent:
             self.pending_reaction[d.seq] = (now + 30.0, d.nickname, now)
+
+    def feed_add(self, msg) -> None:
+        nick = getattr(msg, "nickname", "") or "匿名"
+        self.feed.append({
+            "ts": getattr(msg, "ts", time.strftime("%H:%M:%S")),
+            "epoch_ms": getattr(msg, "epoch_ms", int(time.time() * 1000)),
+            "nick": nick,
+            "text": getattr(msg, "content", "") or "",
+            "kind": getattr(msg, "msg_kind", None) or getattr(msg, "kind", "chat"),
+            "reply": "", "sent": False, "intent": "", "send_result": "",
+        })
+
+    def feed_attach(self, d) -> None:
+        """决策完成后把话术补回原始那条，评论区原地出现回复，不重复一条。"""
+        nick = getattr(d, "nickname", "") or "匿名"
+        for it in reversed(self.feed):
+            if it["epoch_ms"] == d.epoch_ms and it["nick"] == nick:
+                r = getattr(d, "reply", None)
+                it["reply"] = r.text if r else ""
+                it["sent"] = bool(getattr(d, "sent", False))
+                it["intent"] = d.intent.label if getattr(d, "intent", None) else ""
+                it["send_result"] = getattr(d, "send_result", "") or ""
+                break
+
+    def feed_latest(self, n: int = 40) -> list[dict]:
+        return list(self.feed)[-n:][::-1]
 
     def observe_message(self, nickname: str, epoch_ms: int) -> None:
         """新弹幕进来时调一次，用来判「回复后 30 秒内有后续反应」。"""
@@ -195,6 +223,104 @@ class Metrics:
 
     def latest(self, n: int = 50) -> list[dict]:
         return [d.compact() for d in list(self.decisions)[-n:]][::-1]
+
+    def activity(self, window_sec: int = 60, limit: int = 30) -> dict:
+        """看板用的活动聚合：礼物、评论、活跃观众、近一分钟转化。
+
+        这些都是「代理口径」：快手只给弹幕流，不给我们曝光/停留，
+        所以只能用进入、发言、会话跨度去近似，页面上必须标注。
+        """
+        now = time.time()
+        items = list(self.decisions)
+        chats = [d for d in items if d.msg_kind == "chat"]
+        gifts = [d for d in items if d.msg_kind == "gift"]
+        likes = [d for d in items if d.msg_kind == "like"]
+        enters = [d for d in items if d.msg_kind == "enter"]
+        shares = [d for d in items if d.msg_kind == "share"]
+
+        users: dict[str, dict] = {}
+        for d in chats:
+            u = (d.nickname or "").strip()
+            if not u:
+                continue
+            r = users.get(u)
+            if r is None:
+                r = users[u] = {"nick": u, "count": 0, "first": d.epoch_ms, "last": d.epoch_ms}
+            r["count"] += 1
+            r["first"] = min(r["first"], d.epoch_ms)
+            r["last"] = max(r["last"], d.epoch_ms)
+
+        top = []
+        for r in sorted(users.values(), key=lambda x: (-x["count"], -x["last"]))[:12]:
+            span = max(1.0, (r["last"] - r["first"]) / 1000.0)
+            ago = max(0.0, now - r["last"] / 1000.0)
+            if r["count"] >= 5 and span >= 60:
+                tag, level = "铁粉", "ok"
+            elif ago <= 120:
+                tag, level = "活跃", "blue"
+            elif ago <= 600:
+                tag, level = "即将流失", "warn"
+            else:
+                tag, level = "沉默", "dim"
+            top.append({"nick": r["nick"], "count": r["count"], "tag": tag,
+                        "level": level, "span_s": round(span), "ago_s": round(ago)})
+
+        cutoff = (now - window_sec) * 1000
+        rc = [d for d in items if d.epoch_ms >= cutoff and d.msg_kind == "chat"]
+        rg = [d for d in items if d.epoch_ms >= cutoff and d.msg_kind == "gift"]
+        rln = [d for d in items if d.epoch_ms >= cutoff and d.msg_kind == "like"]
+        ren = [d for d in items if d.epoch_ms >= cutoff and d.msg_kind == "enter"]
+        rsh = [d for d in items if d.epoch_ms >= cutoff and d.msg_kind == "share"]
+
+        gift_users_all = {(d.nickname or "").strip() for d in gifts if d.nickname}
+        chat_users_all = set(users)
+        gift_by_user: dict[str, int] = {}
+        for d in gifts:
+            u = (d.nickname or "").strip() or "匿名"
+            gift_by_user[u] = gift_by_user.get(u, 0) + 1
+
+        return {
+            "minute": {
+                "window_sec": window_sec,
+                "enter": len(ren),
+                "enter_users": len({(d.nickname or "").strip() for d in ren if d.nickname}),
+                "chat": len(rc),
+                "chat_users": len({(d.nickname or "").strip() for d in rc if d.nickname}),
+                "gift": len(rg),
+                "gift_users": len({(d.nickname or "").strip() for d in rg if d.nickname}),
+                "like": len(rln),
+                "share": len(rsh),
+            },
+            "totals": {
+                "chat": len(chats),
+                "chat_users": len(chat_users_all),
+                "gift": len(gifts),
+                "gift_users": len(gift_users_all - {""}),
+                "like": len(likes),
+                "enter": len(enters),
+                "share": len(shares),
+            },
+            "gifts": [
+                {"nick": d.nickname or "匿名", "gift": d.text or "", "ts": d.ts,
+                 "epoch_ms": d.epoch_ms}
+                for d in gifts[-limit:]
+            ][::-1],
+            "gift_rank": [
+                {"nick": k, "count": v}
+                for k, v in sorted(gift_by_user.items(), key=lambda x: -x[1])[:12]
+            ],
+            "comments": [
+                {"nick": d.nickname or "匿名", "text": d.text or "", "ts": d.ts,
+                 "sent": bool(d.sent), "reply": (d.reply.text if d.reply else ""),
+                 "intent": d.intent.label if d.intent else "unknown"}
+                for d in chats[-limit:]
+            ][::-1],
+            "active_users": top,
+            "violations": [
+                {"nick": d.nickname or "匿名", "text": d.text or "", "ts": d.ts}
+                for d in chats if d.intent and d.intent.label == "hostile"
+            ][-10:][::-1],
+        }
 
     def top_questions(self, n: int = 8) -> list[dict]:
         c = Counter()

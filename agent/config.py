@@ -39,9 +39,12 @@ class SendConfig:
 @dataclass
 class LLMConfig:
     enabled: bool = False
+    # 是否让模型参与意图分类。分类走模型会让个别弹幕多等 1 秒，
+    # 直播场景默认关掉，只保留规则分类；生成话术仍可用模型。
+    classify: bool = True
     base_url: str = ""
     api_key_env: str = "DSH_LLM_KEY"
-    model: str = ""
+    model: str = "deepseek-chat"
     timeout: float = 8.0
 
 
@@ -51,6 +54,8 @@ class Config:
     # 采集器、看板、提示音全是平台无关的，不用动。
     platform: str = "kuaishou"
     room_id: str = "https://live.kuaishou.com/u/a359505891"
+    # 机器人自己账号的昵称。自己的发言会经 WS 回流，必须排除，否则会自己回自己
+    self_nickname: str = ""
     http_port: int = 8902
     risk: RiskConfig = field(default_factory=RiskConfig)
     send: SendConfig = field(default_factory=SendConfig)

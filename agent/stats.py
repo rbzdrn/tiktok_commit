@@ -126,6 +126,21 @@ class LiveStats:
     def time_series(self) -> None:
         pass
 
+    def feed_numbers(self, watching: str, likes: str) -> None:
+        """WS 旁路版直接把帧里的在线/点赞喂进来，避免多线程同时操作页面。
+
+        DrissionPage 的页面对象不是线程安全的：监听线程在 run_js 抽帧，
+        后台线程再去 ele 查 DOM，很容易把页面连接搞断。所以 WS 模式下
+        这里不碰页面，只吃数值。
+        """
+        v = parse_count(watching or "")
+        if v is not None:
+            self.online = v
+            self.last_ok = time.time()
+        lv = parse_count(likes or "")
+        if lv is not None:
+            self.likes = lv
+
 
 class SimulatedBusiness:
     """模拟经营数据。带节奏：观众留得越久 GMV 越往上走，但会随机抖动。"""
@@ -182,18 +197,52 @@ class SimulatedBusiness:
 
 
 class StatsHub:
-    """把真实数据和模拟数据拼成看板要的一份快照。"""
+    """把真实数据和模拟数据拼成看板要的一份快照。
 
-    def __init__(self, live: LiveStats, biz: SimulatedBusiness):
+    页面 DOM 的抓取放在后台线程里做：HTTP 线程绝不能直接碰 DrissionPage，
+    否则页面忙（切场景、重载）时 /api/state 会一直挂着，前端看起来像断线。
+    """
+
+    def __init__(self, live: LiveStats, biz: SimulatedBusiness, interval: float = 3.0):
         self.live = live
         self.biz = biz
-        self._biz_snap = biz.tick(None)
         self._lock = threading.Lock()
+        self._online_hist: list[tuple[int, int]] = []
+        self._interval = interval
+        self._stop = threading.Event()
+        self._snap = {"live": live.snapshot(),
+                      "business": {**biz.tick(None), "simulated": True},
+                      "online_series": []}
+        self._th = threading.Thread(target=self._run, daemon=True, name="stats-poll")
+        self._th.start()
+
+    def _refresh(self) -> None:
+        live = self.live.poll()
+        online = live.get("online")
+        if online:
+            now = int(time.time())
+            if not self._online_hist or now - self._online_hist[-1][0] >= 4:
+                self._online_hist.append((now, int(online)))
+                if len(self._online_hist) > 240:
+                    self._online_hist = self._online_hist[-240:]
+        biz = dict(self.biz.tick(online))
+        biz["simulated"] = True
+        snap = {"live": live, "business": biz,
+                "online_series": self._online_hist[-60:]}
+        with self._lock:
+            self._snap = snap
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._refresh()
+            except Exception:
+                pass
+            self._stop.wait(self._interval)
 
     def poll(self) -> dict:
         with self._lock:
-            live = self.live.poll()
-            self._biz_snap = self.biz.tick(live.get("online"))
-            biz = dict(self._biz_snap)
-            biz["simulated"] = True
-            return {"live": live, "business": biz}
+            return dict(self._snap)
+
+    def stop(self) -> None:
+        self._stop.set()
