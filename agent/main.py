@@ -83,7 +83,7 @@ def build(cfg: Config, page_provider=None, llm=None, seed=None,
           audit=None) -> tuple[AgentCore, StatsHub]:
     core = AgentCore(cfg, llm=llm, seed=seed, audit=audit)
     core.page_provider = page_provider
-    live = LiveStats(page_provider=page_provider)
+    live = LiveStats(page_provider=page_provider, platform=cfg.platform)
     biz = SimulatedBusiness(seed=seed)
     hub = StatsHub(live, biz)
     return core, hub
@@ -123,9 +123,18 @@ def make_control_fn(core: AgentCore):
 
 # ---------------------------------------------------------------- 入口
 
+_MODE_CN = {
+    "shadow": "只读，生成但不发送",
+    "dry_run": "演练，只上屏不发送",
+    "live": "真实发送",
+}
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="抖音直播中控 Agent 中控台")
-    ap.add_argument("room", nargs="?", default=None, help="直播间号，默认用配置里的")
+    ap = argparse.ArgumentParser(description="直播中控 Agent 中控台")
+    ap.add_argument("room", nargs="?", default=None, help="直播间（快手填 /u/ 链接或主播id）")
+    ap.add_argument("--platform", choices=["kuaishou", "douyin"], default=None,
+                    help="平台，默认用配置里的")
     ap.add_argument("--port", type=int, default=None, help="看板端口，默认 8902")
     ap.add_argument("--demo", action="store_true", help="假弹幕演示模式（不连浏览器）")
     ap.add_argument("--demo-speed", type=float, default=1.2, help="假弹幕间隔秒")
@@ -133,6 +142,8 @@ def main(argv=None):
     ap.add_argument("--headless", action="store_true", help="无头浏览器")
     ap.add_argument("--user-data", default=None, help="Chrome 用户数据目录")
     ap.add_argument("--live-send", action="store_true", help="真的发送（默认演练）")
+    ap.add_argument("--shadow", action="store_true",
+                    help="只读模式：生成话术但不发送（审核期/别人直播间用）")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--audit", default=None,
                     help="审计 CSV 路径，默认 agent/data/audit_<时间>.csv")
@@ -141,6 +152,9 @@ def main(argv=None):
 
     cfg = Config.load()
     persist = False
+    if args.platform:
+        cfg.platform = args.platform
+        persist = True
     if args.room:
         cfg.room_id = args.room
         persist = True
@@ -149,6 +163,9 @@ def main(argv=None):
         persist = True
     if args.live_send:
         cfg.send.mode = "live"
+        persist = True
+    if args.shadow:
+        cfg.send.mode = "shadow"
         persist = True
     if args.demo:
         # 演示模式放宽风控，否则假弹幕一进来就被频率闸挡光，看板全是 0。
@@ -181,7 +198,10 @@ def main(argv=None):
         print("[demo] 假弹幕演示模式，不连接浏览器")
     else:
         # 延迟导入，demo 模式下不需要 DrissionPage
-        from douyin_danmaku import DanmakuListener
+        if cfg.platform == "douyin":
+            from douyin_danmaku import DanmakuListener
+        else:
+            from kuaishou_danmaku import KuaishouListener as DanmakuListener
 
         listener = DanmakuListener(room=cfg.room_id, headless=args.headless,
                                    user_data=args.user_data, verbose=True)
@@ -192,13 +212,14 @@ def main(argv=None):
         core, hub = build(cfg, page_provider=page_provider, audit=audit)
         listener.on_message(lambda m: core.handle_message(m))
         listener.start()
-        print(f"[live] 监听房间 {cfg.room_id}")
+        print(f"[live] {cfg.platform} 监听 {cfg.room_id}")
 
     server = ConsoleServer(make_state_fn(core, hub, cfg), make_control_fn(core),
                            port=cfg.http_port).start()
     url = server.url
     print(f"[console] 中控台已启动：{url}")
-    print(f"[console] 发送模式：{cfg.send.mode}（{'真实发送' if cfg.send.mode=='live' else '演练，只上屏'}）")
+    print(f"[console] 发送模式：{cfg.send.mode}"
+          f"（{_MODE_CN.get(cfg.send.mode, cfg.send.mode)}）")
 
     if not args.no_open:
         try:
@@ -236,6 +257,10 @@ def main(argv=None):
     print(f"\n[summary] 总弹幕 {s['total_msgs']} · 需回 {s['need_reply']} · "
           f"已答 {s['answered']} · 自动应答率 "
           f"{('%.1f%%' % s['auto_reply_rate']) if s['auto_reply_rate'] is not None else '—'}")
+    if cfg.send.mode == "shadow":
+        print(f"[summary] 拟答 {s['drafted']} · 拟应答率 "
+              f"{('%.1f%%' % s['draft_rate']) if s['draft_rate'] is not None else '—'}"
+              f"（只读模式：真发 0 条）")
     print(f"[summary] 延迟 p50 {s['lat_p50']}ms / p95 {s['lat_p95']}ms")
     return 0
 

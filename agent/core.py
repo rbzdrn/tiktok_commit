@@ -25,7 +25,7 @@ class AgentCore:
         self.classifier = Classifier(llm=llm, enable_llm=cfg.llm.enabled)
         self.generator = Generator(llm=llm, use_llm=cfg.llm.enabled, seed=seed)
         self.risk = RiskEngine(cfg.risk)
-        self.sender = sender or make_sender(cfg.send)
+        self.sender = sender or make_sender(cfg.send, platform=cfg.platform)
         self.metrics = Metrics()
         self.llm = llm
         self.audit = audit
@@ -153,6 +153,11 @@ class AgentCore:
         if res.ok:
             self.risk.commit(d.nickname)
             self.metrics.event("info", "已回复", f"@{d.nickname}：{final_text}")
+        elif res.result == "shadowed":
+            # shadow：话术合格但没发。令牌还回去，冷却**不还**——审核期就是要
+            # 用真实的风控行为来评估，否则跑出来的拟应答率是假的。
+            self.risk.release(d.nickname)
+            self.metrics.event("info", "拟回复", f"@{d.nickname}：{final_text}")
         else:
             self.risk.release(d.nickname)
             self.metrics.event("alert", "发送失败", f"{res.result}：{res.detail}")

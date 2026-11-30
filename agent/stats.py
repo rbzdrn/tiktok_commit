@@ -35,26 +35,39 @@ def parse_count(s: str) -> int | None:
     return int(v)
 
 
-# 在线人数/点赞在页面上的候选选择器（2026-11 实测：audience 那块就是在线数，
-# 点赞藏在 rooom-info-bar-anchor 里，注意抖音自己拼错了 rooom，三个 o）
-SEL_ONLINE = [
-    "css:[data-e2e='live-room-audience']",
-    "css:[class*='audience']",
-    "css:[class*='online']",
-]
-SEL_LIKE = [
-    "css:[data-e2e='rooom-info-bar-anchor']",
-    "css:[data-e2e='live-room-like-count']",
-    "css:[class*='like-count']",
-    "css:[class*='digg']",
-]
+# 各平台的候选选择器。2026-11 实测：
+#   抖音：audience 那块是在线数；点赞藏在 rooom-info-bar-anchor 里
+#         （抖音自己拼错了 rooom，三个 o，别改）
+#   快手：.billboard 里固定是「在线观众 + 数字」，数字在 .top-count
+#         页面上没有独立的点赞计数节点，所以 likes 会一直是 None——不编。
+SEL_ONLINE = {
+    "kuaishou": [
+        "css:.billboard .top-count",
+        "css:.billboard span.top-count",
+    ],
+    "douyin": [
+        "css:[data-e2e='live-room-audience']",
+        "css:[class*='audience']",
+        "css:[class*='online']",
+    ],
+}
+SEL_LIKE = {
+    "kuaishou": [],                       # 快手网页端没有可见点赞数
+    "douyin": [
+        "css:[data-e2e='rooom-info-bar-anchor']",
+        "css:[data-e2e='live-room-like-count']",
+        "css:[class*='like-count']",
+        "css:[class*='digg']",
+    ],
+}
 
 
 class LiveStats:
     """从 DrissionPage 的 page 上刮可见数字。拿不到就返回 None，不编。"""
 
-    def __init__(self, page_provider=None):
+    def __init__(self, page_provider=None, platform: str = "kuaishou"):
         self.page_provider = page_provider
+        self.platform = platform
         self.online: int | None = None
         self.likes: int | None = None
         self.title: str = ""
@@ -76,8 +89,8 @@ class LiveStats:
         except Exception:
             pass
 
-        online = self._probe(page, SEL_ONLINE)
-        likes = self._probe(page, SEL_LIKE)
+        online = self._probe(page, SEL_ONLINE.get(self.platform, []))
+        likes = self._probe(page, SEL_LIKE.get(self.platform, []))
 
         if online is not None:
             self.online = online
@@ -105,6 +118,7 @@ class LiveStats:
             "online": self.online,
             "likes": self.likes,
             "title": self.title,
+            "platform": self.platform,
             "fresh": bool(self.last_ok and time.time() - self.last_ok < 15),
             "simulated": False,
         }

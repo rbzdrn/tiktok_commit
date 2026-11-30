@@ -47,7 +47,10 @@ class LLMConfig:
 
 @dataclass
 class Config:
-    room_id: str = "213378626117"
+    # kuaishou / douyin。切换平台只改这一行 + room_id；
+    # 采集器、看板、提示音全是平台无关的，不用动。
+    platform: str = "kuaishou"
+    room_id: str = "https://live.kuaishou.com/u/a359505891"
     http_port: int = 8902
     risk: RiskConfig = field(default_factory=RiskConfig)
     send: SendConfig = field(default_factory=SendConfig)

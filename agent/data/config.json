@@ -1,6 +1,7 @@
 {
-  "room_id": "213378626117",
-  "http_port": 8942,
+  "platform": "kuaishou",
+  "room_id": "https://live.kuaishou.com/u/Ty66699987",
+  "http_port": 8935,
   "risk": {
     "auto_allowed": [
       "product_qa",
@@ -14,7 +15,7 @@
     "hourly_max": 120
   },
   "send": {
-    "mode": "dry_run",
+    "mode": "shadow",
     "verify_delay": 1.5,
     "verify_timeout": 3.0,
     "account": "main"

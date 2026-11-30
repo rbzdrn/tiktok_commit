@@ -94,7 +94,7 @@ class Decision:
     gate: GateResult | None
 
     sent: bool = False
-    send_result: str = "skipped"    # sent / send_failed / send_unverified / skipped
+    send_result: str = "skipped"    # sent / shadowed / send_failed / send_unverified / skipped
 
     # 延迟分解（毫秒）
     lat_classify_ms: int = 0
@@ -121,6 +121,19 @@ class Decision:
            本质上就是没答上，从分母里剔除等于作弊。
         """
         return self.msg_kind == "chat" and self.intent.label in ("product_qa", "social")
+
+    @property
+    def drafted(self) -> bool:
+        """话术生成合格并通过风控了——不管最后发没发出去。
+
+        审核期限流运行（shadow）时，这个才是「我们本来能答多少」的真实反映。
+        live 模式下它恒等于 sent 的超集，两者差值就是发送失败的那些。
+        """
+        if self.msg_kind != "chat":
+            return False
+        if not (self.reply and self.reply.text):
+            return False
+        return bool(self.gate and self.gate.passed)
 
     def to_dict(self) -> dict:
         return {

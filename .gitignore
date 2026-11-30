@@ -9,7 +9,10 @@ venv/
 *.log
 *.err
 danmaku.csv
+danmaku_ks.csv
+ks_*.csv
 csv/
+rooms.json
 agent/data/audit_*.csv
 
 # 本地调试留下的 Chrome profile（截图用，每个几十 MB）
@@ -18,6 +21,9 @@ agent/data/audit_*.csv
 # IDE
 .idea/
 .vscode/
+
+# 开发期的一次性探测脚本（探 DOM 结构用的，结论已固化进采集器，不进库）
+probe_*.py
 
 # 只留几张能进 README 的截图，其余不进版本库
 console*.png

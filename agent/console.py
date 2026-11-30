@@ -34,6 +34,7 @@ body{background:var(--bg);color:var(--txt);font:13px/1.5 -apple-system,"Microsof
 a.tag{text-decoration:none;cursor:pointer}
 a.tag:hover{background:rgba(90,140,255,.18);color:#a9c2ff}
 .tag.dry{background:rgba(255,179,64,.15);color:var(--warn)}
+.tag.shadow{background:rgba(150,120,255,.18);color:#b6a6ff}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;
   margin-right:5px;animation:bl 1.6s infinite}
 @keyframes bl{50%{opacity:.25}}
@@ -88,6 +89,7 @@ canvas{width:100%;flex:1;min-height:0;display:block}
 .badge.sent{background:rgba(56,211,159,.16);color:var(--ok)}
 .badge.block{background:rgba(255,93,108,.14);color:var(--bad)}
 .badge.skip{background:#252d3d;color:#78839a}
+.badge.shadow{background:rgba(150,120,255,.16);color:#b6a6ff}
 .msg{font-size:12.5px;color:#c9d4e6;word-break:break-all}
 .rep{font-size:12px;color:var(--ok);margin-top:4px;padding-left:8px;border-left:1px solid rgba(56,211,159,.3);
   word-break:break-all}
@@ -140,7 +142,7 @@ canvas{width:100%;flex:1;min-height:0;display:block}
 
   <div class="kpi">
     <div class="card">
-      <h2>自动应答率</h2>
+      <h2 id="k1t">自动应答率</h2>
       <div class="big" id="k1">—<small>%</small></div>
       <div class="sub" id="k1s">已答 0 / 需答 0</div>
       <div class="proxy" id="k1b" style="display:none"></div>
@@ -215,6 +217,7 @@ const INTENT_CN = {product_qa:'商品咨询',social:'互动话术',order:'下单
 const INTENT_COLOR = {product_qa:'#4d9dff',social:'#a77bff',order:'#ffb340',
   chitchat:'#5a6478',hostile:'#ff5d6c',unknown:'#3c4557'};
 const GATE_CN = {A:'白名单',B:'频率',C:'词表',D:'冷却'};
+const MODE_CN = {shadow:'只读模式', dry_run:'演练模式', live:'真实发送'};
 
 let paused = false, lastFeedSeq = 0, seen = new Set();
 
@@ -238,15 +241,22 @@ async function tick(){
 function render(d){
   const s = d.summary, side = d.stats || {};
   $('roomTag').textContent = '房间 ' + (d.room_id||'—');
-  $('modeTag').textContent = d.send_mode==='live' ? '真实发送' : '演练模式';
-  $('modeTag').className = 'tag ' + (d.send_mode==='live'?'live':'dry');
+  $('modeTag').textContent = MODE_CN[d.send_mode] || '演练模式';
+  $('modeTag').className = 'tag ' + (d.send_mode==='live'?'live':(d.send_mode==='shadow'?'shadow':'dry'));
   $('uptimeTag').textContent = '运行 ' + dur(s.uptime_s);
   $('pauseBtn').textContent = d.paused ? '恢复自动' : '暂停接管';
   $('pauseBtn').className = d.paused ? 'ok' : 'warn';
 
-  // KPI 1
-  $('k1').innerHTML = pct(s.auto_reply_rate) + '<small>%</small>';
-  $('k1s').textContent = `已答 ${s.answered} / 需答 ${s.need_reply} · 拦截 ${s.blocked}`;
+  // KPI 1 —— shadow 模式下主指标换成拟应答率（话术合格就算，跟发没发无关）
+  if(d.send_mode === 'shadow'){
+    $('k1t').textContent = '拟应答率';
+    $('k1').innerHTML = pct(s.draft_rate) + '<small>%</small>';
+    $('k1s').textContent = `拟答 ${s.drafted} / 需答 ${s.need_reply} · 真发 0（只读）`;
+  } else {
+    $('k1t').textContent = '自动应答率';
+    $('k1').innerHTML = pct(s.auto_reply_rate) + '<small>%</small>';
+    $('k1s').textContent = `已答 ${s.answered} / 需答 ${s.need_reply} · 拦截 ${s.blocked}`;
+  }
   const bd = s.block_dist||{}; const bk = Object.keys(bd);
   if(bk.length){
     $('k1b').style.display='block';
@@ -341,16 +351,19 @@ function render(d){
   }
 
   // 图
-  drawTrend(d.trend);
+  drawTrend(d.trend, d.send_mode);
   drawIntent(s.by_intent||{});
   $('tsRange').textContent = d.trend ? `近 ${Math.round(d.trend.labels.length*d.trend.bucket_sec/60*10)/10} 分钟` : '';
 }
 
 function itemHTML(it){
   const cls = it.intent || 'unknown';
+  const RESULT_CN = {shadowed:'拟回复', skipped:'未回复', sent:'已发',
+                     send_failed:'发送失败', send_unverified:'未确认'};
   const badge = it.sent ? `<span class="badge sent">已发</span>`
     : it.blocked_by ? `<span class="badge block">${GATE_CN[it.blocked_by]||'闸'+it.blocked_by}拦</span>`
-    : `<span class="badge skip">${it.send_result==='skipped'?'未回复':esc(it.send_result)}</span>`;
+    : it.send_result==='shadowed' ? `<span class="badge shadow">拟回复</span>`
+    : `<span class="badge skip">${RESULT_CN[it.send_result]||esc(it.send_result)}</span>`;
   const rep = it.reply ? `<div class="rep ${it.sent?'':'rej'}">${esc(it.reply)}</div>` : '';
   const why = (!it.sent && it.gate_reason) ? `<div class="why">${esc(it.gate_reason)}</div>` : '';
   return `<div class="item ${cls}">
@@ -369,14 +382,18 @@ function esc(s){ return (s===null||s===undefined?'':String(s))
   .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
 // ---------------- 折线
-function drawTrend(t){
+function drawTrend(t, mode){
   const cv = $('c1'); if(!t) return;
+  // 只读模式真发恒为 0，画「回复」是一条贴地的死线，改画「拟回复」
+  const shadow = mode === 'shadow';
+  const rep = (shadow && t.drafted) ? t.drafted : t.replies;
+  const repName = shadow ? '拟回复' : '回复';
   fit(cv); const ctx = cv.getContext('2d');
   const W = cv.clientWidth, H = cv.clientHeight;
   ctx.clearRect(0,0,W,H);
   const P = {l:34,r:8,t:8,b:20};
   const iw = W-P.l-P.r, ih = H-P.t-P.b;
-  const all = [...t.msgs, ...t.replies, ...(t.enters||[])];
+  const all = [...t.msgs, ...rep, ...(t.enters||[])];
   const mx = Math.max(4, ...all);
   const n = t.labels.length;
 
@@ -400,7 +417,7 @@ function drawTrend(t){
   if(t.enters && t.enters.some(v=>v>0)) line(ctx, t.enters, X, Y, 'rgba(126,140,166,.75)', 1.1);
 
   line(ctx, t.msgs, X, Y, '#4d9dff', 1.6);
-  line(ctx, t.replies, X, Y, '#38d39f', 1.8);
+  line(ctx, rep, X, Y, '#38d39f', 1.8);
 
   // 时间轴
   ctx.fillStyle='#4d5769'; ctx.textAlign='center';
@@ -416,11 +433,13 @@ function drawTrend(t){
   if(t.enters && t.enters.some(v=>v>0)){
     ctx.fillStyle='#7e8ca6'; ctx.fillRect(P.l+50, P.t-1, 8, 2);
     ctx.fillStyle='#8fa3bf'; ctx.fillText('进场', P.l+61, P.t+3);
-    ctx.fillStyle='#38d39f'; ctx.fillRect(P.l+98, P.t-1, 8, 2);
-    ctx.fillStyle='#8fa3bf'; ctx.fillText('回复', P.l+109, P.t+3);
+    ctx.fillStyle = shadow ? '#b6a6ff' : '#38d39f';
+    ctx.fillRect(P.l+98, P.t-1, 8, 2);
+    ctx.fillStyle='#8fa3bf'; ctx.fillText(repName, P.l+109, P.t+3);
   } else {
-    ctx.fillStyle='#38d39f'; ctx.fillRect(P.l+50, P.t-1, 8, 2);
-    ctx.fillStyle='#8fa3bf'; ctx.fillText('回复', P.l+61, P.t+3);
+    ctx.fillStyle = shadow ? '#b6a6ff' : '#38d39f';
+    ctx.fillRect(P.l+50, P.t-1, 8, 2);
+    ctx.fillStyle='#8fa3bf'; ctx.fillText(repName, P.l+61, P.t+3);
   }
 }
 function line(ctx, arr, X, Y, color, w){

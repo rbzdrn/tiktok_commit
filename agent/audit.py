@@ -106,6 +106,9 @@ def replay_report(path: str | Path) -> dict:
     need = [r for r in chat if r.get("need_reply") == "True"]
     sent = [r for r in need if r.get("sent") == "True"]
     blocked = [r for r in need if r.get("sent") != "True" and r.get("gate_passed") == "False"]
+    # 拟应答：话术合格且过闸，与是否真发出无关（审核期只读跑就看这个）
+    drafted = [r for r in need
+               if r.get("gate_passed") == "True" and (r.get("reply") or "").strip()]
 
     def _pct(a, b):
         return round(a / b * 100, 1) if b else None
@@ -122,8 +125,10 @@ def replay_report(path: str | Path) -> dict:
         "like": sum(1 for r in rows if r.get("msg_kind") == "like"),
         "need_reply": len(need),
         "answered": len(sent),
+        "drafted": len(drafted),
         "blocked": len(blocked),
         "auto_reply_rate": _pct(len(sent), len(need)),
+        "draft_rate": _pct(len(drafted), len(need)),
         "by_intent": dict(Counter(r.get("intent", "") for r in chat)),
         "block_dist": dict(Counter(r.get("blocked_by") or "" for r in blocked)),
         "send_results": dict(Counter(r.get("send_result", "") for r in chat)),

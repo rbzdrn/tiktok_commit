@@ -94,16 +94,23 @@ class Metrics:
         by_kind = Counter(d.msg_kind for d in items)
         need = [d for d in items if d.need_reply]
         answered = [d for d in need if d.sent]
+        # 拟应答：话术合格且过了风控，不管发没发出去。
+        # 审核期限流（shadow）时这是唯一有意义的口径——真发不出去是权限问题，
+        # 不是 Agent 能力问题，两个数混在一起会既冤枉 Agent 又骗自己。
+        drafted = [d for d in need if d.drafted]
         # 「拦截」只统计「本来该回、被风控挡住」的那些，跟 need_reply 同口径。
         # 风控卡上另有一个「累计拦截（全部聊天）」，两者不是一回事，别放一起比。
         blocked = [d for d in need if not d.sent and d.gate and not d.gate.passed]
         blocked_all = [d for d in items
                        if d.msg_kind == "chat" and not d.sent and d.gate and not d.gate.passed]
 
-        lat = [d.lat_total_ms for d in answered if d.lat_total_ms > 0]
-        lat_cls = [d.lat_classify_ms for d in answered if d.lat_classify_ms > 0]
-        lat_gen = [d.lat_generate_ms for d in answered if d.lat_generate_ms > 0]
-        lat_snd = [d.lat_send_ms for d in answered if d.lat_send_ms > 0]
+        # 延迟用「走完决策链路的聊天弹幕」做样本，不用 answered——
+        # 只读模式（shadow）下一条都发不出去，按 answered 取样本会让延迟恒为 0ms。
+        lat_src = [d for d in items if d.msg_kind == "chat"]
+        lat = [d.lat_total_ms for d in lat_src if d.lat_total_ms > 0]
+        lat_cls = [d.lat_classify_ms for d in lat_src if d.lat_classify_ms > 0]
+        lat_gen = [d.lat_generate_ms for d in lat_src if d.lat_generate_ms > 0]
+        lat_snd = [d.lat_send_ms for d in lat_src if d.lat_send_ms > 0]
 
         # 互动率代理：发出去的回复里，有多少在 30 秒内等到了后续
         reaction_denom = [d for d in answered if d.msg_kind == "chat"]
@@ -131,9 +138,12 @@ class Metrics:
             # ---- 指标 1
             "need_reply": len(need),
             "answered": len(answered),
+            "drafted": len(drafted),
             "blocked": len(blocked),
             "blocked_all": len(blocked_all),
             "auto_reply_rate": (len(answered) / len(need) * 100) if need else None,
+            # 拟应答率：话术合格/需回。审核期只读跑的主指标（V2 F9）
+            "draft_rate": (len(drafted) / len(need) * 100) if need else None,
             "block_dist": dict(Counter(d.gate.blocked_by for d in blocked if d.gate.blocked_by)),
             # ---- 指标 2 延迟
             "lat_p50": round(percentile(lat, 50), 1),
@@ -168,7 +178,7 @@ class Metrics:
         now_ms = int(time.time() * 1000)
         span = buckets * bucket_sec * 1000
         start = now_ms - span
-        labels, msgs, replies, blockeds, enters = [], [], [], [], []
+        labels, msgs, replies, blockeds, enters, drafteds = [], [], [], [], [], []
         for i in range(buckets):
             b0 = start + i * bucket_sec * 1000
             b1 = b0 + bucket_sec * 1000
@@ -176,10 +186,12 @@ class Metrics:
             labels.append(time.strftime("%H:%M:%S", time.localtime(b0 / 1000)))
             msgs.append(sum(1 for d in chunk if d.msg_kind == "chat"))
             replies.append(sum(1 for d in chunk if d.sent))
+            # 只读模式一条都发不出去，线会是平底——另给一条「拟回复」的线
+            drafteds.append(sum(1 for d in chunk if d.drafted))
             blockeds.append(sum(1 for d in chunk if d.gate and not d.gate.passed))
             enters.append(sum(1 for d in chunk if d.msg_kind == "enter"))
         return {"labels": labels, "msgs": msgs, "replies": replies, "blocked": blockeds,
-                "enters": enters, "bucket_sec": bucket_sec}
+                "enters": enters, "drafted": drafteds, "bucket_sec": bucket_sec}
 
     def latest(self, n: int = 50) -> list[dict]:
         return [d.compact() for d in list(self.decisions)[-n:]][::-1]

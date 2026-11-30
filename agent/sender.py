@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""发送层。dry_run 只上屏不发送；live 真的往抖音输入框打字。
+"""发送层。三种模式：
+
+  shadow   生成话术但**不发送**，只落审计。审核期只读运行用（V2 的 P1 主模式）
+  dry_run  假装发送、只上屏。开发调试用
+  live     真的往输入框打字（P2）
 
 关键约束（需求分析 V1 的 M3 风险项）：
-发出去必须回读确认。抖音的发送按钮点了不代表发出去了（限频、敏感词、掉线都可能静默失败），
+发出去必须回读确认。发送按钮点了不代表发出去了（限频、敏感词、掉线都可能静默失败），
 所以 send() 的返回值有三种：sent / send_failed / send_unverified。
 send_unverified 不重试——重试可能造成重复发言，比没发出去更难看。
 """
@@ -14,26 +18,58 @@ from dataclasses import dataclass
 
 from .config import SendConfig
 
-# 抖音直播间输入框的几个候选选择器（页面改版时往下补）
-SEL_INPUT = [
-    "css:[contenteditable='true']",
-    "css:textarea",
-    "css:[class*='webcast-chatroom___input']",
-    "css:[data-e2e='chat-input']",
-]
-SEL_SEND_BTN = [
-    "css:[class*='webcast-chatroom___send']",
-    "css:button",
-]
-SEL_CHAT_LIST = "css:[class*='webcast-chatroom___list']"
+# 各平台直播间输入框的候选选择器（页面改版时往下补）
+SEL_INPUT = {
+    "kuaishou": [
+        "css:.chat-input",
+        "css:[class*='chat-input'] [contenteditable='true']",
+        "css:textarea",
+        "css:[contenteditable='true']",
+    ],
+    "douyin": [
+        "css:[contenteditable='true']",
+        "css:textarea",
+        "css:[class*='webcast-chatroom___input']",
+        "css:[data-e2e='chat-input']",
+    ],
+}
+SEL_SEND_BTN = {
+    "kuaishou": [
+        "css:.chat-input-btn",
+        "css:[class*='send-btn']",
+        "css:button",
+    ],
+    "douyin": [
+        "css:[class*='webcast-chatroom___send']",
+        "css:button",
+    ],
+}
+SEL_CHAT_LIST = {
+    "kuaishou": "css:.chat-history",
+    "douyin": "css:[class*='webcast-chatroom___list']",
+}
 
 
 @dataclass
 class SendResult:
     ok: bool
-    result: str          # sent / send_failed / send_unverified / skipped
+    result: str          # sent / shadowed / send_failed / send_unverified / skipped
     detail: str = ""
     elapsed_ms: int = 0
+
+
+class ShadowSender:
+    """审核期的只读模式：话术照常生成、照常过风控、照常落审计，就是不往页面打字。
+
+    为什么不拿 dry_run 顶：dry_run 的语义是「假装发出去了」，它返回 sent，
+    会把 answered 撑起来。审核期要的是诚实——话术质量可以评估，但「发没发出去」
+    是事实，不能含糊。所以 shadow 返回 shadowed，看板上「拟应答」有数、「实发」是 0。
+    """
+
+    mode = "shadow"
+
+    def send(self, text: str, page=None) -> SendResult:
+        return SendResult(False, "shadowed", "shadow 模式：只生成不发送", 0)
 
 
 class DryRunSender:
@@ -53,8 +89,9 @@ class LiveSender:
 
     mode = "live"
 
-    def __init__(self, cfg: SendConfig):
+    def __init__(self, cfg: SendConfig, platform: str = "kuaishou"):
         self.cfg = cfg
+        self.platform = platform
         self._sel_input = None
         self._sel_btn = None
 
@@ -106,7 +143,7 @@ class LiveSender:
                     return el
             except Exception:
                 self._sel_input = None
-        for sel in SEL_INPUT:
+        for sel in SEL_INPUT.get(self.platform, SEL_INPUT["douyin"]):
             try:
                 el = page.ele(sel, timeout=0.5)
                 if el:
@@ -117,7 +154,7 @@ class LiveSender:
         return None
 
     def _find_btn(self, page):
-        for sel in SEL_SEND_BTN:
+        for sel in SEL_SEND_BTN.get(self.platform, SEL_SEND_BTN["douyin"]):
             try:
                 el = page.ele(sel, timeout=0.3)
                 if el and el.states.is_enabled:
@@ -130,10 +167,11 @@ class LiveSender:
         """在弹幕列表里找自己刚发的那句话。"""
         deadline = time.time() + self.cfg.verify_timeout
         probe = text.replace(" ", "")[:12]
+        sel = SEL_CHAT_LIST.get(self.platform, SEL_CHAT_LIST["douyin"])
         while time.time() < deadline:
             time.sleep(self.cfg.verify_delay / 3)
             try:
-                box = page.ele(SEL_CHAT_LIST, timeout=0.3)
+                box = page.ele(sel, timeout=0.3)
                 if not box:
                     continue
                 tail = box.text or ""
@@ -148,5 +186,9 @@ class LiveSender:
         return int((time.perf_counter() - t0) * 1000)
 
 
-def make_sender(cfg: SendConfig):
-    return LiveSender(cfg) if cfg.mode == "live" else DryRunSender()
+def make_sender(cfg: SendConfig, platform: str = "kuaishou"):
+    if cfg.mode == "live":
+        return LiveSender(cfg, platform=platform)
+    if cfg.mode == "shadow":
+        return ShadowSender()
+    return DryRunSender()
