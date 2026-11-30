@@ -102,7 +102,7 @@ return (() => {
     return '';
   }
 
-  function kindOf(el, nick, body) {
+  function kindOf(el, nick, body, raw) {
     const cls = (typeof el.className === 'string' ? el.className : '') || '';
     if (/fold/.test(cls)) return 'enter';
     if (/gift/.test(cls)) return 'gift';
@@ -113,6 +113,16 @@ return (() => {
       return 'unknown';
     }
     if (/^来了$|来了$|进入直播间|加入了直播间/.test(body)) return 'enter';
+
+    // 点赞：「月亮 ゜ 点亮了」这类，快手不放进聊天语义里，单独归类。
+    // 不修的话它会当成 chat 进分类器，白占一次需应答名额。
+    if (/^(点亮了|点亮|赞了|点了个赞)$/.test(body)) return 'like';
+    if (/点亮了|点亮了直播间/.test(raw || body)) return 'like';
+
+    // 送礼：正文常常只剩「送」或「送 ×13」，礼物名在图片里（快照里是空 alt），
+    // 至少别把它当聊天，否则 Agent 会尝试回一句「送」。
+    if (/^送/.test(body) || /送\s*[×xX]\s*\d+/.test(raw || '')) return 'gift';
+
     return 'chat';
   }
 
@@ -129,7 +139,7 @@ return (() => {
     }
     S.seen.set(el, { key: key });
     if (!force) {
-      const kind = kindOf(el, nick, body);
+      const kind = kindOf(el, nick, body, raw);
       S.seq += 1;
       const now = Date.now();
       S.buf.push({
@@ -210,6 +220,25 @@ return (() => {
 })()
 """
 
+# 房间到底在不在播。0 条弹幕有很多种原因（没人说话 / 已下播 / 被限流 /
+# 采集器坏了），不区分就只能盯着 0 发呆，所以单独探一次。
+JS_ROOM = r"""
+return (() => {
+  const v = document.querySelector('video');
+  const body = (document.body.innerText || '').slice(0, 6000);
+  const ended = /直播已结束|主播已离开|暂未开播|页面不存在|直播间不存在/.test(body);
+  const throttle = /请求过快/.test(body);
+  return {
+    ended: ended,
+    throttle: throttle,
+    hasVideo: !!v,
+    ready: v ? v.readyState : -1,
+    title: document.title || '',
+    lists: document.querySelectorAll('.chat-history').length,
+  };
+})()
+"""
+
 JS_REINSTALL = r"""
 return (() => {
   if (window.__KS && window.__KS.timer) clearInterval(window.__KS.timer);
@@ -259,6 +288,9 @@ class KuaishouListener:
         self._reconnects = 0
         self._seen_ids: set[str] = set()
         self._seen_order: list[str] = []
+        # 房间状态：ok / ended（下播）/ throttled（被限流）/ stalled（视频卡住）
+        # 光看「0 条」分不清是哪种情况，上层/to 终端要能显示这个。
+        self.state: str = "ok"
         if on_message:
             self._callbacks.append(on_message)
 
@@ -526,6 +558,31 @@ class KuaishouListener:
                         self._log("[warn] 弹幕容器消失，重连")
                         if not self._reconnect():
                             break
+
+                # 更长时间一条都没有：探一下房间本身，别让 0 条静悄悄地待着。
+                # 三种情况要分开报：下播了（该换房间）、被限流（该降速/换房）、
+                # 页面还在只是真没人说话（正常冷场）。
+                if idle and idle % 200 == 0:   # 约 30 秒（drain_interval=0.15）
+                    try:
+                        r = self._page.run_js(JS_ROOM) or {}
+                    except Exception:
+                        r = {}
+                    if r.get("ended"):
+                        self.state = "ended"
+                        self._log("[room] 直播间已结束，停止监听")
+                        self.stats.event = "ended"
+                        break
+                    if r.get("throttle"):
+                        self.state = "throttled"
+                        self._log("[room] 被限流（弹幕区出现「请求过快」），建议换房间或降低访问频率")
+                        self.stats.event = "throttled"
+                    elif r.get("hasVideo") and r.get("ready", 0) <= 0:
+                        self.state = "stalled"
+                        self._log("[room] 视频没在播（readyState=0），可能卡住了")
+                        self.stats.event = "stalled"
+                    elif self.state != "ok":
+                        self.state = "ok"
+                        self.stats.event = "ok"
 
                 if time.time() - last_stats >= STATS_INTERVAL:
                     last_stats = time.time()

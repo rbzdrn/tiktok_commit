@@ -116,6 +116,8 @@ class Stats:
         self.total = 0
         self.dropped = 0
         self.reconnects = 0
+        # 房间状态，由各平台监听器维护：ok / ended / throttled / stalled
+        self.event = "ok"
         self.by_kind: Counter[str] = Counter()
         self.recent: deque[Danmaku] = deque(maxlen=recent_max)
         self.latencies: deque[int] = deque(maxlen=lat_max)
@@ -144,6 +146,7 @@ class Stats:
             "total": self.total,
             "dropped": self.dropped,
             "reconnects": self.reconnects,
+            "event": self.event,
             "by_kind": dict(self.by_kind),
             "uptime_s": round(self.uptime_s, 1),
             "lat_p50": self.latency_percentile(50),

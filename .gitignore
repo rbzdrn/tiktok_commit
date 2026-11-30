@@ -17,6 +17,8 @@ agent/data/audit_*.csv
 
 # 本地调试留下的 Chrome profile（截图用，每个几十 MB）
 .chrome-shot*/
+.chrome-*/
+.chrome*/
 
 # IDE
 .idea/
@@ -25,7 +27,15 @@ agent/data/audit_*.csv
 # 开发期的一次性探测脚本（探 DOM 结构用的，结论已固化进采集器，不进库）
 probe_*.py
 
+# 临时日志（live_demo.txt / live_wzj2.txt 这类跑一遍就扔的输出）
+live_*.txt
+d[0-9].out
+d[0-9].err
+
 # 只留几张能进 README 的截图，其余不进版本库
 console*.png
+danmaku_live*.png
+live_*.png
 !console_final.png
 !console_audit.png
+!danmaku_live.png

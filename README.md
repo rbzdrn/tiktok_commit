@@ -275,3 +275,53 @@ DanmakuListener  ──收──▶  core.handle_message
 - 弹幕量上千条/分钟时 Python 侧单线程处理会积压，得加队列。
 - 快手网页端没有可见的点赞计数，`likes` 恒为 null；在线人数取 `.billboard .top-count`。
 
+---
+
+# 实时弹幕监看（danmaku_live.py）
+
+只负责「看」：把采集到的弹幕一条条打在终端，同时开一个网页。不分类、不回话。
+要做中控台用 `agent.main`，要原始数据用 `kuaishou_danmaku.py`。
+
+## 跑起来
+
+```bash
+# 假弹幕，不开浏览器，验证界面
+python danmaku_live.py --demo --http 8903
+
+# 指定房间
+python danmaku_live.py https://live.kuaishou.com/u/WZJ54321 --http 8903
+
+# 让它自己挑一个弹幕最密的房间（推荐：快手上下播换得勤）
+python danmaku_live.py --auto-room --http 8903
+
+# 候选列表空了，重扫首页（约 20 秒/房，容易被限流，别频繁跑）
+python danmaku_live.py --scan --auto-room
+```
+
+## 房间状态（为什么 0 条）
+
+0 条弹幕有四种完全不同的原因，界面上会明确区分，不要猜：
+
+| state | 含义 | 该怎么办 |
+|---|---|---|
+| `ok` | 正常，只是没人说话 | 等，或换个热闹的房间 |
+| `ended` | 直播间已结束 | 换房间（监听会自动停） |
+| `throttled` | 被快手限流，弹幕区冻在「请求过快」 | 换网络/等 10~30 分钟，别继续刷 |
+| `stalled` | 视频没在播（`readyState=0`） | 刷新页面 |
+
+**限流是真的会自己造出来**：同一 IP 连续 `get` 十几个直播间，之后所有房间都测成
+0 条/分，看起来像采集器坏了。所以 `room_picker.scan()` 一探到 `throttled` 就整轮
+中止，并且不覆盖已有的候选列表（全 0 的结果没有保存价值）。
+
+## 选房间（room_picker.py）
+
+```bash
+python room_picker.py 6 20      # 扫首页 6 个房间，每房 20 秒，写候选列表
+python room_picker.py --list    # 看当前候选
+python room_picker.py --pick    # 挑一个（只读缓存，不开浏览器）
+```
+
+候选列表落在 `agent/data/rooms.json`。测速率必须用**文本 diff**，不能数 DOM
+节点：快手的 `.comment-cell` 恒定 20~24 条（循环复用），数节点永远测不出速率。
+
+
