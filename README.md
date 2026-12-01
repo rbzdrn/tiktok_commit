@@ -2,17 +2,27 @@
 
 打开抖音网页直播间，把弹幕实时抓出来。不逆向、不抓 WebSocket、不解 protobuf。
 
+## 目录结构
+
+| 目录 / 文件 | 放什么 | 启动方式 |
+|---|---|---|
+| `douyin/` | 抖音采集、词云、选房 | `python douyin/start.py` |
+| `kuaishou/` | 快手采集（DOM / WS / 直连）、选房 | `python kuaishou/start.py` |
+| `danmaku_base.py` | 两个平台共用的数据结构与输出管道 | — |
+| `danmaku_live.py` | 跨平台实时监看（终端 + 网页） | `python danmaku_live.py` |
+| `agent/` | 直播中控台 | `python -m agent.main` |
+
 ## 跑起来
 
 ```
-.\.venv\Scripts\python.exe douyin_danmaku.py
+.\.venv\Scripts\python.exe douyin\start.py
 ```
 
-房间号改 [douyin_danmaku.py](douyin_danmaku.py) 顶部配置区的 `DEFAULT_ROOM`，
+房间号改 [douyin/douyin_danmaku.py](douyin/douyin_danmaku.py) 顶部配置区的 `DEFAULT_ROOM`，
 或者命令行直接给：
 
 ```
-.\.venv\Scripts\python.exe douyin_danmaku.py 871442823764 --http 8899
+.\.venv\Scripts\python.exe douyin\start.py 871442823764 --http 8899
 ```
 
 ## 常用参数
@@ -36,7 +46,7 @@
 **当库用**
 
 ```python
-from douyin_danmaku import DanmakuListener
+from douyin.douyin_danmaku import DanmakuListener
 
 mon = DanmakuListener(room="213378626117", verbose=False)
 
@@ -62,7 +72,7 @@ mon.stop()
 注入 `MutationObserver` 盯着节点新增，解析后送进 Python 侧缓冲区。
 
 平台改协议不影响这边，只有改 DOM 结构才会。耦合点就两行：
-`SEL_CHATROOM` / `SEL_LIST`（[douyin_danmaku.py:44](douyin_danmaku.py#L44) 附近）。
+`SEL_CHATROOM` / `SEL_LIST`（[douyin/douyin_danmaku.py:44](douyin/douyin_danmaku.py#L44) 附近）。
 
 ## 输出字段
 
@@ -75,19 +85,19 @@ mon.stop()
 
 - 隔夜常驻没实测过，跨直播间的重连路径是纸面逻辑。
 - 抖音改类名就得回来改选择器。
-- 冷门房间弹幕很少，压测要挑人气高的娱乐/游戏直播间（`room_picker.py` 可以列）。
+- 冷门房间弹幕很少，压测要挑人气高的娱乐/游戏直播间（`douyin/pick_room.py` 可以列）。
 
 ---
 
 # 实时弹幕词云
 
-[douyin_danmaku.py](douyin_danmaku.py) 的搭档：[live_wordcloud.py](live_wordcloud.py)。
+[douyin/douyin_danmaku.py](douyin/douyin_danmaku.py) 的搭档：[douyin/live_wordcloud.py](douyin/live_wordcloud.py)。
 把最近 N 分钟的弹幕分词、统计词频、重画词云，在浏览器里自动刷新。
 
 ## 跑起来
 
 ```
-.\.venv\Scripts\python.exe live_wordcloud.py
+.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud
 ```
 
 浏览器开 `http://127.0.0.1:8901`。
@@ -95,7 +105,7 @@ mon.stop()
 不想连直播间，先看效果：
 
 ```
-.\.venv\Scripts\python.exe live_wordcloud.py --demo --http 0 --save demo.png
+.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud --demo --http 0 --save demo.png
 ```
 
 ## 参数
@@ -180,7 +190,7 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 | 参数 | 作用 |
 |---|---|
 | `room` | 直播间地址或 id，不给就用 `agent/data/config.json` 里的 |
-| `--platform` | `kuaishou`（默认）/ `douyin` |
+| `--platform` | `kuaishou` / `douyin`；不传则按 room 地址自动判断，认不出用配置里的 |
 | `--port` | 看板端口，默认 8902 |
 | `--demo` | 假弹幕演示，不启动浏览器 |
 | `--demo-speed` | 假弹幕平均间隔秒，默认 1.2 |
@@ -281,7 +291,7 @@ DanmakuListener  ──收──▶  core.handle_message
 # 实时弹幕监看（danmaku_live.py）
 
 只负责「看」：把采集到的弹幕一条条打在终端，同时开一个网页。不分类、不回话。
-要做中控台用 `agent.main`，要原始数据用 `kuaishou_danmaku.py`。
+要做中控台用 `agent.main`，要原始数据用 `python -m kuaishou.kuaishou_danmaku`。
 
 ## 跑起来
 
@@ -314,12 +324,12 @@ python danmaku_live.py --scan --auto-room
 0 条/分，看起来像采集器坏了。所以 `room_picker.scan()` 一探到 `throttled` 就整轮
 中止，并且不覆盖已有的候选列表（全 0 的结果没有保存价值）。
 
-## 选房间（room_picker.py）
+## 选房间（kuaishou/room_picker.py）
 
 ```bash
-python room_picker.py 6 20      # 扫首页 6 个房间，每房 20 秒，写候选列表
-python room_picker.py --list    # 看当前候选
-python room_picker.py --pick    # 挑一个（只读缓存，不开浏览器）
+python -m kuaishou.room_picker 6 20      # 扫首页 6 个房间，每房 20 秒，写候选列表
+python -m kuaishou.room_picker --list    # 看当前候选
+python -m kuaishou.room_picker --pick    # 挑一个（只读缓存，不开浏览器）
 ```
 
 候选列表落在 `agent/data/rooms.json`。测速率必须用**文本 diff**，不能数 DOM

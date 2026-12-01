@@ -41,7 +41,7 @@ import requests
 import websocket
 
 from danmaku_base import CsvSink, Danmaku, JsonlSink, Stats, serve_http
-from kuaishou_ws import (
+from kuaishou.kuaishou_ws import (
     PT_FEED_PUSH,
     _as_all,
     _as_bytes,

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """列出抖音直播首页的直播间（房间号 + 标题 + 人气），用来挑一个热闹的房间测试。
 
-用法：python pick_room.py
+用法：python douyin/pick_room.py
 """
 import json
 import time

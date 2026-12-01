@@ -11,11 +11,11 @@
 候选列表落在 agent/data/rooms.json，格式：
     {"updated_at": "...", "rooms": [{"url": "...", "title": "...", "rate": 12.0}]}
 
-用法：
-    python room_picker.py                 # 扫首页前 8 个房间，每房 20 秒
-    python room_picker.py 12 30           # 扫 12 个，每房 30 秒
-    python room_picker.py --list          # 只打印当前候选列表
-    python room_picker.py --pick          # 只挑一个（用缓存列表，不重新扫）
+用法（在项目根目录运行）：
+    python -m kuaishou.room_picker                 # 扫首页前 8 个房间，每房 20 秒
+    python -m kuaishou.room_picker 12 30           # 扫 12 个，每房 30 秒
+    python -m kuaishou.room_picker --list          # 只打印当前候选列表
+    python -m kuaishou.room_picker --pick          # 只挑一个（用缓存列表，不重新扫）
 """
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ import re
 import sys
 import time
 
-from danmaku_base import make_browser_options
+from danmaku_base import launch_page, make_browser_options
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOMS_PATH = os.path.join(ROOT, "agent", "data", "rooms.json")
 
 # 这些房间不适合做演示：游戏黑话会 100% 落 unknown，看不出 Agent 在干活。
@@ -163,7 +163,7 @@ def scan(top_n: int = 8, secs: float = 20.0, headless: bool = False,
     co.set_argument("--autoplay-policy=no-user-gesture-required")
     co.set_argument("--disable-background-timer-throttling")
     log(f"[browser] {name}")
-    page = ChromiumPage(co)
+    page = launch_page(co)
     try:
         page.get("https://live.kuaishou.com/")
         time.sleep(5)

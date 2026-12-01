@@ -20,7 +20,9 @@ from datetime import datetime
 from queue import Empty, Queue
 from typing import Callable
 
-from danmaku_base import CsvSink, Danmaku, JsonlSink, Stats, make_browser_options, serve_http
+from danmaku_base import (CsvSink, Danmaku, JsonlSink, Stats,
+                          detect_platform, launch_page,
+                          make_browser_options, serve_http)
 
 # ---------------------------------------------------------------- 配置
 
@@ -306,6 +308,12 @@ class KuaishouListener:
         if not room:
             return DEFAULT_ROOM
         if room.startswith("http"):
+            # 快手选择器在抖音页面上永远匹配不到，早点报错比跑一整晚 0 条强
+            if detect_platform(room) == "douyin":
+                raise ValueError(
+                    f"这是抖音直播间地址，快手采集器打不开：{room}\n"
+                    f'请用 python danmaku_live.py "{room}" '
+                    f'或 python -m agent.main "{room}"（会自动识别平台）')
             return room
         if room.isdigit():
             # 快手网页直播间的房间号不能直接拼，只能用 /u/<用户id>。
@@ -407,7 +415,7 @@ class KuaishouListener:
         )
         self._log(f"[browser] {name}")
         self._driver = co
-        self._page = ChromiumPage(co)
+        self._page = launch_page(co)
         self._page.get(self.room)
         time.sleep(4)
         # 点一下视频区域，很多直播间要交互才拉流

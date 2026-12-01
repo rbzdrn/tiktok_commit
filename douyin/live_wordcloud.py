@@ -7,14 +7,14 @@
 
 用法
 ----
-    # 最省事：默认房间、默认端口 8901
-    .\\.venv\\Scripts\\python.exe live_wordcloud.py
+    # 最省事：默认房间、默认端口 8901（在项目根目录运行）
+    python -m douyin.live_wordcloud
 
     # 指定房间 / 端口 / 只看最近 3 分钟 / 每 2 秒重算
-    .\\.venv\\Scripts\\python.exe live_wordcloud.py 871442823764 --http 8901 --window 180 --refresh 2
+    python -m douyin.live_wordcloud 871442823764 --http 8901 --window 180 --refresh 2
 
     # 不开网页，只把词云图片丢到磁盘（--http 0 关掉服务）
-    .\\.venv\\Scripts\\python.exe live_wordcloud.py --http 0 --save wc.png
+    python -m douyin.live_wordcloud --http 0 --save wc.png
 
 打开 http://127.0.0.1:8901 就是实时词云。
 
@@ -51,9 +51,11 @@ from wordcloud import WordCloud  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 try:
-    from douyin_danmaku import DEFAULT_ROOM, Danmaku, DanmakuListener
-except ModuleNotFoundError:      # 同目录直接用，理论上不会走到
-    sys.stderr.write("[FATAL] 找不到 douyin_danmaku.py，把两个文件放同一个目录。\n")
+    from douyin.douyin_danmaku import DEFAULT_ROOM, Danmaku, DanmakuListener
+except ModuleNotFoundError:      # 直接在 douyin/ 里运行才会走到
+    sys.stderr.write(
+        "[FATAL] 找不到 douyin.douyin_danmaku，请在项目根目录运行："
+        "python -m douyin.live_wordcloud\n")
     raise SystemExit(1)
 
 # ================================================================ 配置

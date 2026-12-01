@@ -3,7 +3,7 @@
 各平台的采集器（抖音 / 快手）只负责「把 DOM 里的弹幕变成 Danmaku」，
 其余这些跟平台无关的东西都放这儿，免得两份代码各写一遍还写成两样。
 
-抖音版 `douyin_danmaku.py` 自己实现了数据结构与输出管道，只有浏览器配置
+抖音版 `douyin/douyin_danmaku.py` 自己实现了数据结构与输出管道，只有浏览器配置
 （`make_browser_options`）复用本文件——它现在是全仓库统一的 Edge/Chrome 入口。
 """
 from __future__ import annotations
@@ -32,6 +32,60 @@ EDGE_CANDIDATES = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
+
+
+def detect_platform(room: str) -> str | None:
+    """按直播间地址判断平台，认不出（空值 / 裸房间号）返回 None。
+
+    只看域名的 host，不看整串文本：快手房间地址的查询参数里完全可能带
+    douyin.com，按子串匹配就会把平台判反。裸号码不猜，猜错会静默跑成 0 条。
+    """
+    s = (room or "").strip()
+    if not s:
+        return None
+    host = (urlparse(s if "://" in s else "//" + s).hostname or "").lower()
+    if host == "douyin.com" or host.endswith(".douyin.com"):
+        return "douyin"
+    if (host == "kuaishou.com" or host.endswith(".kuaishou.com")
+            or host == "gifshow.com" or host.endswith(".gifshow.com")):
+        return "kuaishou"
+    return None
+
+
+def launch_page(options, settle_sec: float = 3.0):
+    """自己拉起浏览器，等调试端口就绪后再让 DrissionPage 附加。
+
+    为什么不直接 ChromiumPage(options)：本机 Edge 158 + DrissionPage 4.1.1.4
+    由库自己启动时，连接初始标签页会在 Page.getFrameTree 超时/断连；先 Popen
+    起浏览器、等页面目标稳定再附加则稳定（实测同一套参数）。
+    """
+    import subprocess
+    import urllib.request
+
+    from DrissionPage import ChromiumPage
+
+    address = getattr(options, "_address", "") or "127.0.0.1:9222"
+    browser = getattr(options, "_browser_path", "") or "msedge.exe"
+    args = list(getattr(options, "_arguments", []))
+    if not any(a.startswith("--remote-debugging-port") for a in args):
+        args.append(f"--remote-debugging-port={address.rsplit(':', 1)[-1]}")
+    if "--remote-allow-origins=*" not in args:
+        args.append("--remote-allow-origins=*")
+    if getattr(options, "_is_headless", False):
+        args.append("--headless=new")
+    subprocess.Popen([browser, *args],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"http://{address}/json/version", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.3)
+    else:
+        raise TimeoutError(f"浏览器调试端口 {address} 15 秒内未就绪")
+    time.sleep(settle_sec)
+    return ChromiumPage(address)
 
 
 def find_edge() -> str | None:

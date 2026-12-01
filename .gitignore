@@ -46,3 +46,16 @@ live_*.png
 !console_final.png
 !console_audit.png
 !danmaku_live.png
+
+# DrissionPage 的浏览器配置目录（每个几十 MB）
+DrissionPage/
+userData/
+
+# 调试期的截图目录
+_shots/
+.screenshots/
+
+# 一次性的本地工具与产物（Fiddler 汉化脚本、curl 误写出的文件等）
+fiddler_zh/
+55myicmg
+danmaku.csv

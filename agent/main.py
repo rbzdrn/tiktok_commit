@@ -27,6 +27,7 @@ from agent.core import AgentCore                  # noqa: E402
 from agent.llm import LLMClient                   # noqa: E402
 from agent.metrics import Metrics                 # noqa: E402
 from agent.stats import LiveStats, SimulatedBusiness, StatsHub  # noqa: E402
+from danmaku_base import detect_platform             # noqa: E402
 
 
 # ---------------------------------------------------------------- 假弹幕
@@ -172,6 +173,14 @@ def main(argv=None):
     if args.room:
         cfg.room_id = args.room
         persist = True
+    # 没显式给 --platform 时按房间地址判断平台：换 room 就等于换平台。
+    # 裸房间号/空地址认不出，沿用配置里的 platform。
+    if not args.platform:
+        guess = detect_platform(cfg.room_id)
+        if guess and guess != cfg.platform:
+            cfg.platform = guess
+            persist = True
+            print(f"[live] 按房间地址识别平台：{guess}")
     if args.port:
         cfg.http_port = args.port
         persist = True
@@ -224,15 +233,15 @@ def main(argv=None):
         # 延迟导入，demo 模式下不需要 DrissionPage
         source = args.source
         if cfg.platform == "douyin":
-            from douyin_danmaku import DanmakuListener
+            from douyin.douyin_danmaku import DanmakuListener
 
             if source == "ws":
                 print("[live] 抖音暂无 WS 旁路版，改用 DOM 版")
                 source = "dom"
         elif source == "ws":
-            from kuaishou_ws import KuaishouWSListener as DanmakuListener
+            from kuaishou.kuaishou_ws import KuaishouWSListener as DanmakuListener
         else:
-            from kuaishou_danmaku import KuaishouListener as DanmakuListener
+            from kuaishou.kuaishou_danmaku import KuaishouListener as DanmakuListener
 
         user_data = args.user_data
         if source == "ws":

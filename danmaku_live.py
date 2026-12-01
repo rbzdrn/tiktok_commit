@@ -1,7 +1,7 @@
 """实时弹幕监看：终端滚动 + 网页视图。
 
-跟 kuaishou_danmaku.py 的分工要说清楚：
-- `kuaishou_danmaku.py` 是**库**，它只负责把 DOM 里的弹幕变成 Danmaku 对象，
+跟 kuaishou/kuaishou_danmaku.py 的分工要说清楚：
+- `kuaishou/kuaishou_danmaku.py` 是**库**，它只负责把 DOM 里的弹幕变成 Danmaku 对象，
   不关心你怎么用（Agent 拿去分类、这里拿去显示）。
 - 本文件是**看**的东西：把弹幕一条条打在终端上，同时起个网页，
   手机上也能看。不分类、不回话、不做任何判断。
@@ -13,6 +13,7 @@
     python danmaku_live.py                          # 用默认房间
     python danmaku_live.py "https://live.kuaishou.com/u/Ty66699987"
     python danmaku_live.py Ty66699987 --http 8903   # 同时开网页
+    python danmaku_live.py "https://live.douyin.com/213378626117"  # 按地址自动选平台
     python danmaku_live.py --demo                   # 假弹幕，不启动浏览器
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from danmaku_base import CsvSink, Danmaku
+from danmaku_base import CsvSink, Danmaku, detect_platform
 
 DEFAULT_HTTP = 8903
 
@@ -507,7 +508,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="直播间 URL 或主播 id；不给就用采集器里的默认房间")
     ap.add_argument("--http", type=int, default=DEFAULT_HTTP,
                     help=f"网页端口，0=不开（默认 {DEFAULT_HTTP}）")
-    ap.add_argument("--platform", choices=["kuaishou", "douyin"], default="kuaishou")
+    ap.add_argument("--platform", choices=["kuaishou", "douyin"], default=None,
+                    help="平台；不传就按房间地址自动判断，认不出用 kuaishou")
     ap.add_argument("--out", default=None, help="同时写 CSV")
     ap.add_argument("--only-chat", action="store_true",
                     help="终端只显示聊天弹幕（进场/点赞不刷屏）")
@@ -523,19 +525,31 @@ def main(argv: list[str] | None = None) -> int:
 
     term = Term(_enable_ansi())
 
-    if args.platform == "douyin":
-        from douyin_danmaku import DanmakuListener as _L
+    # 平台优先看 --platform，其次看房间地址；裸 id 分不清平台，退回快手。
+    platform = args.platform
+    if platform is None:
+        platform = detect_platform(args.room or "")
+        if platform:
+            print(term.paint(f"按房间地址识别平台：{platform}", "dim"))
+
+    if platform == "douyin":
+        from douyin.douyin_danmaku import DEFAULT_ROOM, DanmakuListener as _L
     else:
-        from kuaishou_danmaku import (DEFAULT_ROOM,
-                                      KuaishouListener as _L)
-    room = args.room or (DEFAULT_ROOM if args.platform == "kuaishou" else "")
+        platform = "kuaishou"
+        from kuaishou.kuaishou_danmaku import DEFAULT_ROOM, KuaishouListener as _L
+    room = args.room or DEFAULT_ROOM
 
     # 快手直播间开播/下播换得很勤，写死一个房间跑到第二天十有八九是「已结束」。
     # --auto-room 从 room_picker 缓存的候选列表里挑弹幕最密的一个；
     # --scan 会先花几分钟重扫一遍（只在候选全废时才需要）。
-    if not args.demo and (args.auto_room or args.scan):
+    auto_room = (args.auto_room or args.scan) and not args.demo
+    if auto_room and platform != "kuaishou":
+        # room_picker 扫的是快手首页，拿它给抖音选房只会选出一个快手地址
+        print(term.paint("自动选房只支持快手，抖音请直接给房间地址", "yellow"))
+        auto_room = False
+    if auto_room:
         try:
-            import room_picker
+            from kuaishou import room_picker
             if args.scan:
                 print(term.paint("扫描首页房间中（每间约 20 秒）…", "cyan"))
                 cands = room_picker.scan(top_n=6, secs=20.0,

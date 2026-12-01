@@ -28,7 +28,8 @@ from datetime import datetime
 from queue import Empty, Queue
 from typing import Callable
 
-from danmaku_base import CsvSink, Danmaku, JsonlSink, Stats, make_browser_options, serve_http
+from danmaku_base import (CsvSink, Danmaku, JsonlSink, Stats, launch_page,
+                          make_browser_options, serve_http)
 
 # ---------------------------------------------------------------- 配置
 
@@ -233,7 +234,7 @@ class KuaishouWSListener:
         reload_after: float = WAIT_LIVE_SEC,
     ):
         # 房间号规范化跟 DOM 版完全一样，直接复用，避免两处各写一份还写岔
-        from kuaishou_danmaku import KuaishouListener
+        from kuaishou.kuaishou_danmaku import KuaishouListener
 
         self.room = KuaishouListener._normalize_room(room)
         self.room_id = self.room.rstrip("/").rsplit("/", 1)[-1]
@@ -336,7 +337,7 @@ class KuaishouWSListener:
             headless=self.headless, user_data=self.user_data, user_agent=USER_AGENT,
         )
         self._log(f"[browser] {name}")
-        self._page = ChromiumPage(co)
+        self._page = launch_page(co)
         # 必须在 get 之前注入：页面脚本一执行，WebSocket 就已经建好了
         hook = JS_HOOK.replace("__BUF_MAX__", str(BUFFER_MAX))
         self._page.add_init_js(hook)

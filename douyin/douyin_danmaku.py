@@ -23,21 +23,24 @@
 
 用法
 ----
-    # 一直监听，控制台实时打印
-    python douyin_danmaku.py
+    # 启动入口（推荐；房间地址/参数与下面完全一致）
+    python douyin/start.py
+
+    # 也可以当模块跑
+    python -m douyin.douyin_danmaku
 
     # 只跑 5 分钟，同时写 CSV 和 JSONL
-    python douyin_danmaku.py --duration 300 --out live.csv --jsonl live.jsonl
+    python douyin/start.py --duration 300 --out live.csv --jsonl live.jsonl
 
     # 起一个本地 HTTP 服务，给下游 Agent 拉数据
-    python douyin_danmaku.py --http 8080
+    python douyin/start.py --http 8080
     #   GET http://127.0.0.1:8080/danmaku?since=<epoch_ms>  取历史
     #   GET http://127.0.0.1:8080/stream                    SSE 实时推
     #   GET http://127.0.0.1:8080/health                    健康状态
 
 当成库用
 --------
-    from douyin_danmaku import DanmakuListener
+    from douyin.douyin_danmaku import DanmakuListener
 
     mon = DanmakuListener(room="213378626117")
 
@@ -68,7 +71,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Iterator
 
-from danmaku_base import make_browser_options
+from danmaku_base import launch_page, make_browser_options
 from urllib.parse import urlparse, parse_qs
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -89,7 +92,7 @@ except ModuleNotFoundError:  # 装错解释器是最常见的原因，给一句�
         f"  Current interpreter: {_py}\n"
         "  Fix it (pick one):\n"
         "    1) Run with the project venv:\n"
-        "         .\\.venv\\Scripts\\python.exe douyin_danmaku.py\n"
+        "         .\\.venv\\Scripts\\python.exe douyin\\start.py\n"
         "    2) Or install it here:\n"
         f'         "{_py}" -m pip install DrissionPage\n'
         "\n"
@@ -467,7 +470,7 @@ class DanmakuListener:
         co.set_argument("--no-default-browser-check")
         if self.verbose:
             print(f"[browser] {name}", file=sys.stderr)
-        self._page = ChromiumPage(co)
+        self._page = launch_page(co)
         self._page.get(self.url)
         time.sleep(5)
         # 有些房间要点一下播放区才拉流、才渲染弹幕
