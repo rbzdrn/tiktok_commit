@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import queue
+import sys
 import threading
 import time
 from collections import Counter, deque
@@ -52,6 +53,70 @@ def detect_platform(room: str) -> str | None:
     return None
 
 
+def _port_answers(address: str, timeout: float = 1.0) -> bool:
+    """调试端口是不是真活着：TCP 连上并且 /json/version 能回包。
+
+    只看 TCP 能不能连是不够的。浏览器被强杀后，Windows 上偶尔会留下一个
+    「还在 LISTENING、TCP 能握手、但永远不回 HTTP」的僵尸 socket（实测
+    netstat 里挂着 9222 LISTENING，connect 0.01 秒就成功，recv 却一直超时）。
+    这种端口会被浏览器判定为「已被占用」，新实例直接退出，于是卡满 15 秒。
+    """
+    import socket
+    import urllib.request
+
+    host, _, port = address.rpartition(":")
+    try:
+        with socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout):
+            pass
+    except Exception:
+        return False
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        opener.open(f"http://{address}/json/version", timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _clear_stale_debug_port(address: str) -> None:
+    """调试端口被僵尸占着时，把占着它的浏览器进程收掉，让新实例能起来。
+
+    只处理「TCP 通但 HTTP 不回」这一种情况：真正活着的浏览器（比如用户自己
+    开的调试实例）会正常回包，不会走到这里，也就不会被误杀。
+    """
+    import socket
+
+    host, _, port = address.rpartition(":")
+    try:
+        with socket.create_connection((host or "127.0.0.1", int(port)), timeout=1):
+            pass
+    except Exception:
+        return  # 端口本来就空着，不用管
+    if _port_answers(address, timeout=1.0):
+        return  # 有活着的浏览器在用，别动它
+    print(f"[browser] 调试端口 {address} 被残留进程占着（能连但不回包），清理后重试",
+          flush=True)
+    if os.name == "nt":
+        import subprocess
+        try:
+            out = subprocess.run(
+                ["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True,
+                timeout=10, errors="ignore").stdout
+        except Exception:
+            return
+        pids = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[1].endswith(":" + str(port)) \
+                    and parts[3].upper() == "LISTENING":
+                pids.add(parts[4])
+        for pid in pids:
+            if pid.isdigit() and pid != "0":
+                subprocess.run(["taskkill", "/F", "/PID", pid],
+                               capture_output=True, timeout=10)
+        time.sleep(1.0)
+
+
 def launch_page(options, settle_sec: float = 3.0):
     """自己拉起浏览器，等调试端口就绪后再让 DrissionPage 附加。
 
@@ -65,6 +130,8 @@ def launch_page(options, settle_sec: float = 3.0):
     from DrissionPage import ChromiumPage
 
     address = getattr(options, "_address", "") or "127.0.0.1:9222"
+    # 上一次异常退出留下的僵尸调试端口会让新浏览器实例起不来，先清掉。
+    _clear_stale_debug_port(address)
     browser = getattr(options, "_browser_path", "") or "msedge.exe"
     args = list(getattr(options, "_arguments", []))
     if not any(a.startswith("--remote-debugging-port") for a in args):
@@ -73,29 +140,54 @@ def launch_page(options, settle_sec: float = 3.0):
         args.append("--remote-allow-origins=*")
     if getattr(options, "_is_headless", False):
         args.append("--headless=new")
+    # 没指定用户目录时，浏览器会去复用"已经在跑的默认配置实例"，新进程只把
+    # URL 转交过去就退出，--remote-debugging-port 根本不会打开（实测卡满 15
+    # 秒超时）。给一个独立的配置目录，才会真的起一个新实例、开调试端口。
+    if not getattr(options, "_user_data_path", None):
+        fallback_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "DrissionPage", "userData")
+        # 目录必须先建出来：Edge 不会替你创建多层父目录，路径不存在时它
+        # 既不报错也不开调试端口，表现就是卡满 15 秒超时。
+        os.makedirs(fallback_dir, exist_ok=True)
+        args.append(f"--user-data-dir={fallback_dir}")
     # 必须走 ShellExecute（等价于 PowerShell 的 Start-Process）：直接 Popen 时
     # Edge 会在开放调试端口后立刻退出/标签页一直空白，CDP 永远连不上。
-    if os.name == "nt":
-        import ctypes
-        params = " ".join(f'"{a}"' if " " in a else a for a in args)
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", browser, params,
-                                                 None, 1)
-        if rc <= 32:
-            raise OSError(f"ShellExecute 启动浏览器失败，返回码 {rc}")
-    else:
-        subprocess.Popen([browser, *args],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def _spawn_browser() -> None:
+        if os.name == "nt":
+            import ctypes
+            params = " ".join(f'"{a}"' if " " in a else a for a in args)
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "open", browser, params,
+                                                     None, 1)
+            if rc <= 32:
+                raise OSError(f"ShellExecute 启动浏览器失败，返回码 {rc}")
+        else:
+            subprocess.Popen([browser, *args],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    _spawn_browser()
     # 探测调试端口时不走系统代理：本机 Fiddler 会把 127.0.0.1 也劫持成 502
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        try:
-            opener.open(f"http://{address}/json/version", timeout=1)
-            break
-        except Exception:
-            time.sleep(0.3)
-    else:
-        raise TimeoutError(f"浏览器调试端口 {address} 15 秒内未就绪")
+
+    def wait_ready(seconds: float) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                opener.open(f"http://{address}/json/version", timeout=1)
+                return True
+            except Exception:
+                time.sleep(0.3)
+        return False
+
+    if not wait_ready(15):
+        # 起浏览器的那一瞬间可能正好撞上残留 socket 释放，清一次再来一轮。
+        _clear_stale_debug_port(address)
+        _spawn_browser()
+    if not wait_ready(15):
+        raise TimeoutError(
+            f"浏览器调试端口 {address} 15 秒内未就绪。\n"
+            f"          常见原因：浏览器已有一个用默认配置目录的实例在跑，"
+            f"新进程只把网址转交过去就退出，不会开调试端口。\n"
+            f"          处理：关掉所有浏览器窗口再启动，或换一个端口 --user-data 指定独立目录。")
     time.sleep(settle_sec)
     return ChromiumPage(address)
 
@@ -134,6 +226,15 @@ def make_browser_options(*, headless: bool = False, user_data: str | None = None
         co.set_browser_path(edge)
     co.set_argument("--disable-blink-features=AutomationControlled")
     co.set_argument("--mute-audio")
+    # Windows 上必须关沙箱，否则页面级 CDP 完全不回包：
+    # 端口能连、/json/version 能取、Target.attachToTarget 也能拿到 sessionId，
+    # 但任何带 sessionId 的 Runtime.evaluate 都会超时，DrissionPage 初始化第一步
+    # Page.getFrameTree 就卡死，表现为「浏览器调试端口 15 秒内未就绪」。
+    # 实测 Edge 158.0.4370.45 / Chrome 158.0.8127.89 都是如此，加 --no-sandbox 后
+    # 立刻恢复正常（抖音直播间能拿到 30+ 个弹幕节点）。
+    # 代价：渲染进程不再隔离，只在这类本机采集脚本里可以接受。
+    if sys.platform == "win32":
+        co.set_argument("--no-sandbox")
     if user_agent:
         co.set_user_agent(user_agent)
     if headless:

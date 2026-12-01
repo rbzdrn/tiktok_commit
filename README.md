@@ -169,7 +169,21 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 **真实直播间**（抓真实弹幕，仍然生成但不发送）
 
 ```
-.\.venv\Scripts\python.exe -X utf8 -m agent.main "https://live.kuaishou.com/u/Ty66699987"
+.\.venv\Scripts\python.exe -X utf8 -m agent.main --shadow
+```
+
+不带房间号启动会先问你一句，直接粘贴直播间地址（或快手号 / 抖音号）回车即可：
+
+```
+[room] 直播间> https://live.kuaishou.com/u/130705998319
+```
+
+回车 = 用配置里那个；粘贴带 `kuaishou.com` / `douyin.com` 的地址会自动切平台；
+只给裸号会追问一句是快手还是抖音（猜错会静默跑成 0 条，所以不猜）。
+后台/定时启动加 `--no-ask` 跳过提问，也可以直接把地址当参数传：
+
+```
+.\.venv\Scripts\python.exe -X utf8 -m agent.main --shadow "https://live.kuaishou.com/u/Ty66699987"
 ```
 
 浏览器开 `http://127.0.0.1:8902`。加 `--live-send` 才会真的往直播间发送。
@@ -191,6 +205,8 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 |---|---|
 | `room` | 直播间地址或 id，不给就用 `agent/data/config.json` 里的 |
 | `--platform` | `kuaishou` / `douyin`；不传则按 room 地址自动判断，认不出用配置里的 |
+| `--ask-room` | 启动前提示输入房间号（不给 room 参数时默认就会问） |
+| `--no-ask` | 不问，直接用参数或配置里的房间（后台/定时启动用） |
 | `--port` | 看板端口，默认 8902 |
 | `--demo` | 假弹幕演示，不启动浏览器 |
 | `--demo-speed` | 假弹幕平均间隔秒，默认 1.2 |
@@ -285,6 +301,30 @@ DanmakuListener  ──收──▶  core.handle_message
   LLM 兜底（`agent/data/config.json` 里 `llm.enabled` 打开并配 `DSH_LLM_KEY`）。
 - 弹幕量上千条/分钟时 Python 侧单线程处理会积压，得加队列。
 - 快手网页端没有可见的点赞计数，`likes` 恒为 null；在线人数取 `.billboard .top-count`。
+
+## Windows 上必须关浏览器沙箱（否则一条都抓不到）
+
+`danmaku_base.make_browser_options()` 在 Windows 上会固定加上 `--no-sandbox`。
+不是图省事，是不加就完全用不了：
+
+浏览器调试端口能连上、`/json/version` 能取到版本、`Target.attachToTarget`
+也能拿到 sessionId，但**任何带 sessionId 的 `Runtime.evaluate` 都永远不回包**，
+DrissionPage 初始化第一步 `Page.getFrameTree` 直接卡到超时。表面现象是
+
+```
+TimeoutError: 浏览器调试端口 127.0.0.1:9222 15 秒内未就绪
+```
+
+看着像端口没起来，其实是端口起来了、CDP 被沙箱挡住了。实测 Edge 158.0.4370.45
+和 Chrome 158.0.8127.89 都是这样，加 `--no-sandbox` 后立刻恢复（抖音直播间能拿到
+30+ 个弹幕节点，延迟 p50 几十毫秒）。
+
+排查时容易走错的方向（都验证过、都不是原因）：系统代理、Edge 企业策略、Fiddler
+监听 8888、Windows 保留端口段、IFEO 劫持、第三方安全软件。
+
+代价是渲染进程不再隔离。这个项目只在本机跑采集、不加载陌生页面，可以接受；
+如果你要把它放到别的环境，记得评估这个风险。
+
 
 ---
 

@@ -59,3 +59,10 @@ _shots/
 fiddler_zh/
 55myicmg
 danmaku.csv
+
+# jieba 运行时缓存
+jieba.cache
+
+# 本机积分记录（每次运行追加）
+积分记录.jsonl
+积分.py

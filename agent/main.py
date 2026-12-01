@@ -140,6 +140,51 @@ _MODE_CN = {
     "live": "真实发送",
 }
 
+_PLATFORM_CN = {"kuaishou": "快手", "douyin": "抖音"}
+
+
+def _ask(prompt: str) -> str:
+    """读一行。Ctrl+C 直接退出；stdin 没东西可读（重定向/后台/CI）返回空串，
+    让调用方退回配置值，不要卡在那儿等一个永远不会来的回车。"""
+    try:
+        return input(prompt).strip()
+    except KeyboardInterrupt:
+        print("\n[room] 已取消")
+        raise SystemExit(0)
+    except (EOFError, ValueError):
+        print()
+        return ""
+
+
+def _ask_platform(default: str) -> str:
+    """裸房间号认不出平台，问一句。猜错会静默跑成 0 条，代价太大。"""
+    name = _PLATFORM_CN.get(default, default)
+    print(f"[room] 裸房间号认不出平台，回车按{name}处理")
+    s = _ask("[room] 输入 1=快手 2=抖音（回车=默认）> ")
+    return {"1": "kuaishou", "2": "douyin",
+            "k": "kuaishou", "快手": "kuaishou",
+            "d": "douyin", "抖音": "douyin"}.get(s.lower(), default)
+
+
+def _ask_room(cfg) -> str:
+    """启动前问房间号。返回空串表示沿用配置里的房间。
+
+    只打一行提示，不预先打印当前房间和用法——那两行会把真正的输入框挤下去，
+    启动时第一眼看到的应该是「[room] 直播间> 」。用法放在 --help 里。
+    """
+    cur = cfg.room_id or "（未配置）"
+    s = _ask("[room] 直播间> ")
+    if not s:
+        print(f"[room] 沿用配置：{cur}")
+        return ""
+    if "://" in s or "." in s:
+        return s                      # 是地址，平台交给 detect_platform 认
+    # 裸号：拼成对应平台的地址。抖音直播间是 /<web_rid>，快手是 /u/<用户id>
+    p = _ask_platform(cfg.platform)
+    if p == "douyin":
+        return f"https://live.douyin.com/{s.lstrip('@')}"
+    return f"https://live.kuaishou.com/u/{s.lstrip('@')}"
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="直播中控 Agent 中控台")
@@ -159,6 +204,10 @@ def main(argv=None):
                     help="测试用：实际发送成功达到该条数后不再发送（0=不限制）")
     ap.add_argument("--shadow", action="store_true",
                     help="只读模式：生成话术但不发送（审核期/别人直播间用）")
+    ap.add_argument("--ask-room", action="store_true",
+                    help="启动前先提示输入房间号（不传房间号参数时默认就会问）")
+    ap.add_argument("--no-ask", action="store_true",
+                    help="不提示，直接用命令行参数或配置里的房间（后台/定时启动用）")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--audit", default=None,
                     help="审计 CSV 路径，默认 agent/data/audit_<时间>.csv")
@@ -167,6 +216,14 @@ def main(argv=None):
 
     cfg = Config.load()
     persist = False
+
+    # 先问房间：演示模式不连浏览器，问了也白问，所以跳过。
+    if not args.demo and not args.no_ask and not args.room:
+        room = _ask_room(cfg)
+        if room:
+            cfg.room_id = room
+            persist = True
+
     if args.platform:
         cfg.platform = args.platform
         persist = True
@@ -200,6 +257,11 @@ def main(argv=None):
         cfg.risk.cooldown_sec = 8.0
     if persist:
         cfg.save()
+    # 房间定了才知道开哪个采集器；空地址在这里拦下，否则浏览器起来后才发现
+    if not args.demo and not (cfg.room_id or "").strip():
+        print("[room] 没给直播间地址。用 --demo 跑演示，或重新启动并输入地址。",
+              file=sys.stderr)
+        raise SystemExit(2)
 
     stop = threading.Event()
     listener = None

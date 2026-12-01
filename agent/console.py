@@ -595,9 +595,31 @@ def make_handler(get_state, on_control):
 class ConsoleServer:
     def __init__(self, get_state, on_control, port: int = 8902, host: str = "127.0.0.1"):
         self.port = port
+        # 端口被占时必须炸掉，不能悄悄接管。Windows 的 SO_REUSEADDR 语义和
+        # Unix 不同：两个进程绑同一端口都能成功，请求随机落到其中一个，
+        # 于是新进程的看板显示的是老进程的数据（看着像"数据对不上"）。
+        # 先自己试绑一次，占着就报错，报错信息里带上是谁占的。
+        self._check_port_free(host, port)
         self.httpd = ThreadingHTTPServer((host, port), make_handler(get_state, on_control))
         self.httpd.daemon_threads = True
         self.thread: threading.Thread | None = None
+
+    @staticmethod
+    def _check_port_free(host: str, port: int) -> None:
+        import socket
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            # 故意不设 SO_REUSEADDR：要的就是"别人占着就绑不上"
+            probe.bind((host, port))
+        except OSError:
+            raise SystemExit(
+                f"[console] 端口 {port} 已被占用，启动中止。\n"
+                f"          多半是上一个中控台还在跑（看板会显示成旧实例的数据，"
+                f"别被骗）。\n"
+                f"          换个端口：--port 8903；"
+                f"或先结束占用进程：netstat -ano | findstr :{port}")
+        finally:
+            probe.close()
 
     def start(self):
         self.thread = threading.Thread(target=self._serve, daemon=True, name="console-http")
