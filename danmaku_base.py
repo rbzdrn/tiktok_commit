@@ -73,12 +73,24 @@ def launch_page(options, settle_sec: float = 3.0):
         args.append("--remote-allow-origins=*")
     if getattr(options, "_is_headless", False):
         args.append("--headless=new")
-    subprocess.Popen([browser, *args],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 必须走 ShellExecute（等价于 PowerShell 的 Start-Process）：直接 Popen 时
+    # Edge 会在开放调试端口后立刻退出/标签页一直空白，CDP 永远连不上。
+    if os.name == "nt":
+        import ctypes
+        params = " ".join(f'"{a}"' if " " in a else a for a in args)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", browser, params,
+                                                 None, 1)
+        if rc <= 32:
+            raise OSError(f"ShellExecute 启动浏览器失败，返回码 {rc}")
+    else:
+        subprocess.Popen([browser, *args],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 探测调试端口时不走系统代理：本机 Fiddler 会把 127.0.0.1 也劫持成 502
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.time() + 15
     while time.time() < deadline:
         try:
-            urllib.request.urlopen(f"http://{address}/json/version", timeout=1)
+            opener.open(f"http://{address}/json/version", timeout=1)
             break
         except Exception:
             time.sleep(0.3)
