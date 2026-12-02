@@ -92,8 +92,9 @@ def build(cfg: Config, page_provider=None, llm=None, seed=None,
     return core, hub
 
 
-def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener=None):
+def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener_getter=None):
     def get_state() -> dict:
+        listener = listener_getter() if listener_getter else None
         if listener is not None:
             try:
                 hub.live.feed_numbers(getattr(listener, "watching", ""),
@@ -378,10 +379,39 @@ def main(argv=None):
             print(f"[llm] 配置不全（base_url / model / 环境变量 {cfg.llm.api_key_env}），退回模板")
             llm = None
 
+    # 先把核心与统计建好（还不连浏览器），这样看板能先起来。
+    # 顺序很重要：以前是先连浏览器再起看板，浏览器一旦卡住或崩掉，
+    # 看板就永远轮不到启动，用户那边只看到终端里一堆日志、打不开页面。
+    core, hub = build(cfg, page_provider=None, llm=llm, seed=7 if args.demo else None,
+                      audit=audit, max_sends=args.max_sends)
+
+    # 采集器在下面才创建，看板拿它的方式只能是个延迟取值的壳子。
+    holder: dict = {"listener": None}
+
+    server = ConsoleServer(make_state_fn(core, hub, cfg, lambda: holder["listener"]),
+                           make_control_fn(core),
+                           port=_pick_port("127.0.0.1", cfg.http_port, tries=1 if args.port else 20)
+                           ).start()
+    url = server.url
+    _banner(url, cfg, audit, demo=args.demo)
+
+    if not args.no_open:
+        # 打开两个页面：看板和直播间。用户站在镜头前，切屏本身是负担，
+        # 所以启动就把两个都摆出来，看板放前一个 tab（先 open 的在前）。
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            if not args.no_open_room and not args.demo and (cfg.room_id or "").strip():
+                webbrowser.open(_room_url(cfg.room_id, cfg.platform))
+        except Exception:
+            pass
+
     if args.demo:
-        core, hub = build(cfg, page_provider=None, llm=llm, seed=7, audit=audit,
-                          max_sends=args.max_sends)
         print("[demo] 假弹幕演示模式，不连接浏览器")
+        t = threading.Thread(target=demo_feed,
+                             args=(core, "mixed", args.demo_speed, stop),
+                             daemon=True, name="demo-feed")
+        t.start()
     else:
         # 延迟导入，demo 模式下不需要 DrissionPage
         source = args.source
@@ -411,17 +441,13 @@ def main(argv=None):
 
         listener = DanmakuListener(room=cfg.room_id, headless=args.headless,
                                    user_data=user_data, verbose=True)
+        holder["listener"] = listener
         if source == "ws":
             print(f"[live] 弹幕来源：WS 旁路，浏览器配置 {user_data}")
-
-        def page_provider():
-            return getattr(listener, "page", None)
-
-        core, hub = build(cfg, page_provider=page_provider, llm=llm, audit=audit,
-                          max_sends=args.max_sends)
-        if source == "ws":
             # 在线/点赞从 WS 帧里取，后台统计线程不要再碰页面
             hub.live.page_provider = None
+        else:
+            hub.live.page_provider = lambda: getattr(listener, "page", None)
 
         # 收与处解耦：WS 线程只入队，决策在 worker 里做。
         # 否则模型一次调用 1–2 秒，弹幕一密就积压，延迟能涨到好几秒。
@@ -441,36 +467,30 @@ def main(argv=None):
 
         threading.Thread(target=_consume, daemon=True, name="agent-worker").start()
         listener.on_message(lambda m: (not inbox.full()) and inbox.put_nowait(m))
-        listener.start()
-        print(f"[live] {cfg.platform} 监听 {cfg.room_id}")
-
-    server = ConsoleServer(make_state_fn(core, hub, cfg, listener), make_control_fn(core),
-                           port=_pick_port("127.0.0.1", cfg.http_port, tries=1 if args.port else 20)
-                           ).start()
-    url = server.url
-    _banner(url, cfg, audit, demo=args.demo)
-
-    if not args.no_open:
-        # 打开两个页面：看板和直播间。用户站在镜头前，切屏本身是负担，
-        # 所以启动就把两个都摆出来，看板放前一个 tab（先 open 的在前）。
+        # 采集器起不来不能把看板一起带走。浏览器超时、Edge 被占、房间下播
+        # 这些都不是「程序坏了」，看板照样该能打开——用户至少能看到状态。
         try:
-            import webbrowser
-            webbrowser.open(url)
-            if not args.no_open_room and not args.demo and (cfg.room_id or "").strip():
-                webbrowser.open(_room_url(cfg.room_id, cfg.platform))
-        except Exception:
-            pass
+            listener.start()
+            print(f"[live] {cfg.platform} 监听 {cfg.room_id}")
+        except Exception as e:
+            print(f"[error] 采集器启动失败：{type(e).__name__}: {e}",
+                  file=sys.stderr, flush=True)
+            print(f"[error] 看板仍在运行，但收不到弹幕。地址：{url}", flush=True)
 
-    if args.demo:
-        t = threading.Thread(target=demo_feed,
-                             args=(core, "mixed", args.demo_speed, stop),
-                             daemon=True, name="demo-feed")
-        t.start()
+    # 链接再打一遍在最末尾：终端里往上翻很难，最后一行才是会一直停在眼前的。
+    print(f"\n>>> 中控台地址（复制到浏览器）：{url}\n", flush=True)
 
     t0 = time.time()
+    dead_noted = False
     try:
         while not stop.is_set():
             time.sleep(0.5)
+            if listener is not None and not dead_noted and time.time() - t0 > 20:
+                if not getattr(listener, "running", True):
+                    dead_noted = True
+                    print(f"\n[warn] 采集线程已停止，看板在跑但收不到弹幕。"
+                          f"\n[warn] 多半是浏览器没起来或房间已下播，看下上面的 stderr。"
+                          f"\n[warn] 看板：{url}\n", flush=True)
             if args.duration and time.time() - t0 > args.duration:
                 break
     except KeyboardInterrupt:
