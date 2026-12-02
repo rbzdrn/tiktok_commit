@@ -168,7 +168,14 @@ JS_INSTALL = r"""
               leaves.push({cls: p ? (p.className || '') : '', text: t});
             }
           } else if (c.nodeType === 1) {
-            walk(c);
+            if (c.tagName === 'IMG') {
+              // 表情是 <img>，alt 里才是文字（"[捂脸]" 这种）。不取 alt 的话
+              // 纯表情弹幕会变成「只有昵称、正文为空」，接着被整条丢掉。
+              const alt = (c.getAttribute('alt') || '').trim();
+              if (alt) leaves.push({cls: c.className || '', text: alt});
+            } else {
+              walk(c);
+            }
           }
         }
       };
