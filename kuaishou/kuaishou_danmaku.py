@@ -408,12 +408,14 @@ class KuaishouListener:
     # ---------------------------------------------------------- 内部
 
     def _open(self):
-        from DrissionPage import ChromiumPage
+        from danmaku_base import claim_profile
 
+        user_data = claim_profile(self.user_data) if self.user_data else None
         co, name = make_browser_options(
-            headless=self.headless, user_data=self.user_data, user_agent=USER_AGENT,
+            headless=self.headless, user_data=user_data, user_agent=USER_AGENT,
         )
-        self._log(f"[browser] {name}")
+        self._log(f"[browser] {name} port={getattr(co, '_address', '?')} "
+                  f"profile={user_data or '(默认)'}")
         self._driver = co
         self._page = launch_page(co)
         self._page.get(self.room)
@@ -426,6 +428,21 @@ class KuaishouListener:
         except Exception:
             pass
         time.sleep(2)
+        self._assert_room()
+
+    def _assert_room(self) -> None:
+        """确认浏览器真的停在目标房间（浏览器被复用时上层会静默读别人的标签页）。"""
+        if not self._page:
+            return
+        rid = (self.room or "").rstrip("/").rsplit("/", 1)[-1]
+        if not rid:
+            return
+        try:
+            url = (self._page.url or "") + " " + (self._page.title or "")
+        except Exception:
+            return
+        if rid not in url:
+            self._log(f"[warn] 浏览器不在目标房间：期望 {rid}，实际 {url.strip()[:120]}")
 
     def _inject(self) -> bool:
         try:

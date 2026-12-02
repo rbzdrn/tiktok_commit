@@ -239,7 +239,11 @@ JS_INSTALL = r"""
 })();
 """
 
-JS_DRAIN = "return window.__DYDM ? window.__DYDM.drain() : {items: [], dropped: 0};"
+# 返回 JSON 字符串而不是对象：DrissionPage 4.1.1.4 在页面繁忙时拿不到返回值，
+# 只给回 {'type':'object','objectId':...}，然后抛「js结果解析错误」。走字符串
+# 这条路，只要脚本执行成功，内容一定拿得到。
+JS_DRAIN = ("return window.__DYDM ? JSON.stringify(window.__DYDM.drain()) "
+            ": JSON.stringify({items: [], dropped: 0});")
 
 JS_HEALTH = r"""
 return (() => {
@@ -471,12 +475,17 @@ class DanmakuListener:
         return True
 
     def _open_page(self) -> None:
-        co, name = make_browser_options(headless=self.headless, user_data=self.user_data)
+        from danmaku_base import claim_profile
+
+        user_data = claim_profile(self.user_data) if self.user_data else None
+        co, name = make_browser_options(headless=self.headless, user_data=user_data)
         co.set_argument("--window-size=1500,950")
         co.set_argument("--no-first-run")
         co.set_argument("--no-default-browser-check")
         if self.verbose:
-            print(f"[browser] {name}", file=sys.stderr)
+            # 端口打出来：「到底连的是哪个浏览器」是排查串场问题的第一现场
+            print(f"[browser] {name} port={getattr(co, '_address', '?')} "
+                  f"profile={user_data or '(默认)'}", file=sys.stderr)
         self._page = launch_page(co)
         self._page.get(self.url)
         time.sleep(5)
@@ -487,7 +496,24 @@ class DanmakuListener:
                 v.click()
         except Exception:
             pass
+        self._assert_room()
         self._install()
+
+    def _assert_room(self) -> None:
+        """确认浏览器真的停在目标房间上。
+
+        不加这一步的话，一旦浏览器被复用（调试端口撞车 / 配置目录撞车），
+        上层会安静地读着别的标签页，看板「有数据但房间不对」，极难定位。
+        """
+        if not self._page or not self.room_id:
+            return
+        try:
+            url = (self._page.url or "") + " " + (self._page.title or "")
+        except Exception:
+            return
+        if self.room_id not in url:
+            print(f"[warn] 浏览器不在目标房间：期望 {self.room_id}，"
+                  f"实际 {url.strip()[:120]}", file=sys.stderr)
 
     def _install(self) -> None:
         if not self._page:
@@ -537,7 +563,14 @@ class DanmakuListener:
                 time.sleep(self.drain_interval)
 
                 try:
-                    res = self._page.run_js(JS_DRAIN) or {}
+                    raw = self._page.run_js(JS_DRAIN)
+                    # JS_DRAIN 现在回的是 JSON 字符串（见上面注释）
+                    if isinstance(raw, str):
+                        res = json.loads(raw) if raw else {}
+                    elif isinstance(raw, dict):
+                        res = raw
+                    else:
+                        res = {}
                 except (ContextLostError, PageDisconnectedError):
                     if not self._reconnect("页面跳转/断流"):
                         break

@@ -210,6 +210,102 @@ def find_edge() -> str | None:
     return None
 
 
+def free_tcp_port(start: int = 9222, end: int = 9260, host: str = "127.0.0.1") -> int:
+    """挑一个空闲的本地端口给浏览器调试用。
+
+    为什么必须自动挑：DrissionPage 默认 127.0.0.1:9222，而 9222 一旦有旧浏览器
+    占着，新实例的 Edge 会「把网址转交给旧实例然后自己退出」——调试端口根本不开，
+    上层却照样附加成功，于是**看着启动了，其实读的是上一个进程的标签页**。
+    这个坑真实发生过：终端里明明输入了新房间，看板显示的还是旧房间的数据。
+    """
+    import socket
+
+    for p in range(start, end + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((host, p))
+            except OSError:
+                continue
+            return p
+    raise OSError(f"{start}-{end} 内没有空闲端口，先清理残留的浏览器进程再启动")
+
+
+_PROFILE_LOCKS: dict[str, Any] = {}
+
+
+def _profile_in_use(path: str) -> bool:
+    """有没有活着的浏览器进程正用着这个配置目录。
+
+    光靠文件锁不够：进程被强杀时锁会释放，但浏览器进程还活着、还占着这个
+    profile。这时候新实例的浏览器只会把网址转交给旧实例就退出，调试端口
+    始终不开——上层看到的就是「卡 15 秒超时」或者「连上了却在读别人的页面」。
+    所以这里直接翻进程命令行。
+    """
+    target = os.path.normcase(os.path.normpath(path))
+    try:
+        import psutil
+    except ImportError:
+        return False
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if "msedge" not in name and "chrome" not in name:
+                continue
+            for arg in (proc.info.get("cmdline") or []):
+                if arg.startswith("--user-data-dir="):
+                    v = arg.split("=", 1)[1].strip('"')
+                    if os.path.normcase(os.path.normpath(v)) == target:
+                        return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return False
+
+
+def claim_profile(path: str) -> str:
+    """占住一个浏览器配置目录；如果已经被别的进程占着，换成带后缀的新目录。
+
+    为什么需要：Edge/Chrome 用同一个 --user-data-dir 时，第二个进程不会开新的
+    调试端口，而是把网址「转交」给已经在跑的那个实例然后退出。上层照样能附加，
+    结果就是**新进程读的是旧进程的标签页**，房间名对不上、数据串场。
+
+    两道检查都要做：进程锁管「另一个 DSH 实例正在用」，进程命令行管
+    「上一个实例被强杀后浏览器还活着」。少了后者，杀进程重启就会复发。
+    """
+    path = os.path.abspath(path)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return path
+    if _profile_in_use(path):
+        alt = f"{path}-{os.getpid()}"
+        print(f"[browser] 配置目录 {path} 正被一个活着的浏览器占用，改用 {alt}",
+              flush=True)
+        os.makedirs(alt, exist_ok=True)
+        return alt
+    lock_path = os.path.join(path, "dsh-profile.lock")
+    try:
+        f = open(lock_path, "a+b")
+    except OSError:
+        return path
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        alt = f"{path}-{os.getpid()}"
+        print(f"[browser] 配置目录被另一个实例占着，改用 {alt}", flush=True)
+        os.makedirs(alt, exist_ok=True)
+        return alt
+    _PROFILE_LOCKS[path] = f          # 保住句柄，松开就等于放锁
+    return path
+
+
 def make_browser_options(*, headless: bool = False, user_data: str | None = None,
                          port: int | None = None, user_agent: str | None = None,
                          prefer_edge: bool = True):
@@ -217,9 +313,14 @@ def make_browser_options(*, headless: bool = False, user_data: str | None = None
 
     办公室机器多数只装 Edge，写死 Chrome 路径会直接起不来。返回
     (ChromiumOptions, 浏览器名)，调用方把名字打进日志，出问题好定位。
+
+    不传 port 时自动挑一个空闲端口（见 free_tcp_port）——绝不能用默认的 9222：
+    那个端口上只要还挂着上一个实例的浏览器，新进程就会静默接管别人的标签页。
     """
     from DrissionPage import ChromiumOptions
 
+    if not port:
+        port = free_tcp_port()
     co = ChromiumOptions()
     edge = find_edge() if prefer_edge else None
     if edge:

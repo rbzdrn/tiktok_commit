@@ -331,12 +331,14 @@ class KuaishouWSListener:
     # ---------------------------------------------------------- 打开页面
 
     def _open(self) -> None:
-        from DrissionPage import ChromiumPage
+        from danmaku_base import claim_profile
 
+        user_data = claim_profile(self.user_data) if self.user_data else None
         co, name = make_browser_options(
-            headless=self.headless, user_data=self.user_data, user_agent=USER_AGENT,
+            headless=self.headless, user_data=user_data, user_agent=USER_AGENT,
         )
-        self._log(f"[browser] {name}")
+        self._log(f"[browser] {name} port={getattr(co, '_address', '?')} "
+                  f"profile={user_data or '(默认)'}")
         self._page = launch_page(co)
         # 必须在 get 之前注入：页面脚本一执行，WebSocket 就已经建好了
         hook = JS_HOOK.replace("__BUF_MAX__", str(BUFFER_MAX))
@@ -351,6 +353,14 @@ class KuaishouWSListener:
             pass
         time.sleep(2)
         self._last_frame_ts = time.time()
+        # 浏览器被复用时页面会停在别人的房间上，这时候抓到的是别人的弹幕
+        rid = (self.room or "").rstrip("/").rsplit("/", 1)[-1]
+        try:
+            url = (self._page.url or "") + " " + (self._page.title or "")
+        except Exception:
+            url = ""
+        if rid and url and rid not in url:
+            self._log(f"[warn] 浏览器不在目标房间：期望 {rid}，实际 {url.strip()[:120]}")
 
     def _reload(self) -> None:
         """重载页面等开播（或从断流里恢复）。hook 是 init js，会自动重新注入。"""
