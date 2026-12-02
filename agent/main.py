@@ -143,7 +143,7 @@ _MODE_CN = {
 _PLATFORM_CN = {"kuaishou": "快手", "douyin": "抖音"}
 
 
-def _banner(url: str, cfg, audit=None) -> None:
+def _banner(url: str, cfg, audit=None, demo: bool = False) -> None:
     """启动横幅。做成一块显眼的东西而不是夹在一堆日志里的一行，
     是因为实际用的时候终端前面会滚几十行浏览器/审计日志，找那一行
     「http://127.0.0.1:8902」要往上翻屏。flush=True 是必须的：
@@ -156,6 +156,9 @@ def _banner(url: str, cfg, audit=None) -> None:
         ("平台", _PLATFORM_CN.get(cfg.platform, cfg.platform)),
         ("发送模式", f"{mode}（{_MODE_CN.get(mode, mode)}）"),
     ]
+    room_url = "" if demo else _room_url(cfg.room_id, cfg.platform)
+    if room_url:
+        lines.append(("直播间网页", room_url))
     if audit is not None and getattr(audit, "enabled", False):
         lines.append(("审计文件", str(audit.path)))
     width = max(_disp_width(k) + _disp_width(v) for k, v in lines) + 6
@@ -171,9 +174,56 @@ def _banner(url: str, cfg, audit=None) -> None:
     print(bar + "\n", flush=True)
 
 
+def _room_url(room: str, platform: str) -> str:
+    """把房间标识补成可点开的完整地址。裸号按平台拼：
+    抖音 /<web_rid>，快手 /u/<用户id>。"""
+    room = (room or "").strip()
+    if not room:
+        return ""
+    if "://" in room:
+        return room
+    rid = room.lstrip("@")
+    if platform == "douyin":
+        return f"https://live.douyin.com/{rid}"
+    return f"https://live.kuaishou.com/u/{rid}"
+
+
 def _disp_width(s: str) -> int:
     """按终端显示宽度算（中文占两格），否则框线对不齐。"""
     return sum(2 if ord(c) > 0x2E80 else 1 for c in str(s))
+
+
+def _port_free(host: str, port: int) -> bool:
+    """端口能不能绑。故意不设 SO_REUSEADDR——要的就是"别人占着就绑不上"。"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _pick_port(host: str, want: int, tries: int = 20) -> int:
+    """从 want 往后找第一个空端口。
+
+    为什么不直接用 ConsoleServer 的硬报错：实际用的时候老是「上一个中控台
+    没关干净」就把这次启动顶死，而用户根本不关心端口号是 8935 还是 8936。
+    只有显式给了 --port 才必须用那个号（那是用户明确要求的），否则自动顺延，
+    顺延结果会打在横幅里，用户照那个地址开就行。
+    """
+    for i in range(tries):
+        p = want + i
+        if _port_free(host, p):
+            if i:
+                print(f"[console] 端口 {want} 被占用（多半是上一个中控台没关），"
+                      f"改用 {p}", flush=True)
+            return p
+    print(f"[console] {want}~{want + tries - 1} 都被占用，请先关掉旧进程："
+          f"netstat -ano | findstr :{want}", file=sys.stderr, flush=True)
+    raise SystemExit(2)
 
 
 def _ask(prompt: str) -> str:
@@ -222,6 +272,9 @@ def _ask_room(cfg) -> str:
 def main(argv=None):
     ap = argparse.ArgumentParser(description="直播中控 Agent 中控台")
     ap.add_argument("room", nargs="?", default=None, help="直播间（快手填 /u/ 链接或主播id）")
+    # 房间一直是位置参数，但每次都要解释一遍「为什么 --room 不认」，干脆给个别名。
+    ap.add_argument("--room", dest="room_opt", default=None,
+                    help="同上，等价于位置参数（写成 --room 也能用）")
     ap.add_argument("--platform", choices=["kuaishou", "douyin"], default=None,
                     help="平台，默认用配置里的")
     ap.add_argument("--port", type=int, default=None, help="看板端口，默认 8902")
@@ -242,10 +295,15 @@ def main(argv=None):
     ap.add_argument("--no-ask", action="store_true",
                     help="不提示，直接用命令行参数或配置里的房间（后台/定时启动用）")
     ap.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
+    ap.add_argument("--no-open-room", action="store_true",
+                    help="只开看板，不额外打开直播间网页（采集器那个浏览器窗口里"
+                         "已经是直播间画面了，默认会再开一个方便你把手机/副屏摆着看）")
     ap.add_argument("--audit", default=None,
                     help="审计 CSV 路径，默认 agent/data/audit_<时间>.csv")
     ap.add_argument("--no-audit", action="store_true", help="不写审计文件")
     args = ap.parse_args(argv)
+    if args.room_opt:
+        args.room = args.room_opt
 
     cfg = Config.load()
     persist = False
@@ -345,6 +403,11 @@ def main(argv=None):
             user_data = user_data or str(ROOT / ".edge-live")
             if args.headless:
                 print("[live] WS 旁路在无头模式下容易拿不到流，建议去掉 --headless")
+        else:
+            # DOM 版也必须给一个专用配置目录：不给的话 Edge 会复用用户
+            # 正在用的主 profile，复用的 profile 不会开调试端口 → 等 15 秒
+            # 后报「浏览器调试端口 9222 15 秒内未就绪」。这条踩过两次。
+            user_data = user_data or str(ROOT / f".edge-{cfg.platform}")
 
         listener = DanmakuListener(room=cfg.room_id, headless=args.headless,
                                    user_data=user_data, verbose=True)
@@ -382,14 +445,19 @@ def main(argv=None):
         print(f"[live] {cfg.platform} 监听 {cfg.room_id}")
 
     server = ConsoleServer(make_state_fn(core, hub, cfg, listener), make_control_fn(core),
-                           port=cfg.http_port).start()
+                           port=_pick_port("127.0.0.1", cfg.http_port, tries=1 if args.port else 20)
+                           ).start()
     url = server.url
-    _banner(url, cfg, audit)
+    _banner(url, cfg, audit, demo=args.demo)
 
     if not args.no_open:
+        # 打开两个页面：看板和直播间。用户站在镜头前，切屏本身是负担，
+        # 所以启动就把两个都摆出来，看板放前一个 tab（先 open 的在前）。
         try:
             import webbrowser
             webbrowser.open(url)
+            if not args.no_open_room and not args.demo and (cfg.room_id or "").strip():
+                webbrowser.open(_room_url(cfg.room_id, cfg.platform))
         except Exception:
             pass
 

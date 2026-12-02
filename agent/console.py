@@ -46,9 +46,13 @@ button{font-family:inherit;font-size:11px;border:1px solid var(--line);backgroun
 button:hover{border-color:#dfe3e8}
 button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 
+/* 三列宽度：右侧评论/礼物要能放长句，206px 连昵称都挤断，加宽到 320px；
+   左侧违规提醒也要够宽才看得清哪条被拦，240px。
+   中间那列常被压到 700 以下就只剩活跃观众，所以断点提到 1320px。 */
 .layout{flex:1;min-height:0;display:grid;gap:10px;padding:10px;
-  grid-template-columns:206px minmax(0,1fr) 206px}
-@media(max-width:1180px){.layout{grid-template-columns:206px minmax(0,1fr)}}
+  grid-template-columns:240px minmax(0,1fr) 372px}
+@media(max-width:1420px){.layout{grid-template-columns:212px minmax(0,1fr) 320px}}
+@media(max-width:1180px){.layout{grid-template-columns:212px minmax(0,1fr)}}
 @media(max-width:900px){body{overflow:auto;height:auto}
   .layout{grid-template-columns:1fr;height:auto}}
 .col{display:flex;flex-direction:column;gap:10px;min-height:0}
@@ -75,6 +79,9 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 .crow b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 .note{font-size:10px;color:var(--weak);margin-top:2px}
 
+/* 左：违规提醒 —— 被拦的弹幕要能一眼看完（哪个词、谁说的），
+   所以让这张卡吃掉左列剩余高度，列表不再限 96px。 */
+#vioCard{flex:1;min-height:150px}
 /* 左：流量分析 */
 .dough{flex:0 0 128px;display:flex;align-items:center;justify-content:center}
 .dough canvas{width:118px;height:118px}
@@ -105,8 +112,8 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 .trend-wrap canvas{width:100%;height:100%;display:block}
 .trend-wrap.off{display:none}
 
-/* 中：活跃观众动态 */
-.active{flex:1}
+/* 中：活跃观众动态 —— 只是辅助面板，别占掉半个屏幕，给个上限 */
+.active{flex:0 1 auto;max-height:23vh;min-height:110px}
 .desc{font-size:11px;color:var(--sub);margin-bottom:8px}
 .lrow{display:flex;gap:6px;font-size:11px;color:var(--sub);margin-bottom:6px;line-height:1.4}
 .lrow em{font-style:normal;flex:0 0 auto}
@@ -119,27 +126,35 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 .list{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:0}
 .list::-webkit-scrollbar{width:4px}
 .list::-webkit-scrollbar-thumb{background:#dfe3e8;border-radius:2px}
-.list.short{flex:1;max-height:96px}
+.list.short{flex:1;max-height:180px}
 .urow{display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px dashed #f0f2f5}
 .urow:last-child{border-bottom:0}
 .uname{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3a4048}
 .udesc{color:var(--weak);font-size:10.5px;margin-left:auto;white-space:nowrap}
 
 /* 右：礼物 / 评论 */
+/* 评论是这一屏最该看清的东西（每条都是要回或已回的话术），
+   所以评论卡给 1.6 份高度、礼物卡 1 份；礼物多了自己滚。 */
+#giftCard{flex:1}
+#cmtCard{flex:1.6}
 .gitem{display:flex;gap:6px;padding:6px 0;border-bottom:1px dashed #f0f2f5;font-size:11px}
 .gitem:last-child{border-bottom:0}
-.gn{color:#3a4048;flex:0 0 auto;max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gn{color:#3a4048;flex:0 0 auto;max-width:78px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gt{color:var(--sub);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gm{color:var(--weak);flex:0 0 auto}
-.citem{padding:6px 0;border-bottom:1px dashed #f0f2f5;font-size:11px}
+.citem{padding:7px 0;border-bottom:1px dashed #f0f2f5;font-size:12px;line-height:1.55}
 .citem:last-child{border-bottom:0}
-.crow2{display:flex;gap:5px;align-items:baseline}
-.cn{color:#3a4048;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto}
-.ct{color:#5a626d;word-break:break-all}
-.crep{color:var(--green);margin-top:2px;font-size:10.5px;padding-left:6px;
-  border-left:1px solid rgba(0,181,120,.3);word-break:break-all}
-.vitem{padding:4px 0;font-size:11px;color:var(--pink);border-bottom:1px dashed #f0f2f5;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crow2{display:flex;gap:6px;align-items:baseline}
+.cn{color:#3a4048;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto}
+.ct{color:#3f4753;word-break:break-word;flex:1}
+.crep{color:#0a8f5e;margin-top:4px;font-size:11.5px;padding-left:7px;
+  border-left:2px solid rgba(0,181,120,.35);word-break:break-word;background:rgba(0,181,120,.05);
+  border-radius:0 4px 4px 0;padding-top:3px;padding-bottom:3px}
+.vitem{padding:6px 0;font-size:11.5px;border-bottom:1px dashed #f0f2f5;
+  word-break:break-word;line-height:1.5;display:flex;flex-direction:column;gap:2px}
+.vn{color:var(--red);font-weight:600}
+.vt{color:#5a626d}
+.vw{color:var(--orange);font-size:10.5px}
 </style>
 </head>
 <body>
@@ -184,9 +199,9 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
       <div class="legend" id="dlegend"></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="vioCard">
       <div class="chd"><h3>违规提醒 <span class="cnt" id="vioCnt">(0)</span></h3></div>
-      <div class="list short" id="vio"><div class="empty">暂无提醒</div></div>
+      <div class="list grow" id="vio"><div class="empty">暂无提醒</div></div>
     </section>
   </aside>
 
@@ -224,7 +239,7 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
   </main>
 
   <aside class="col">
-    <section class="card flex">
+    <section class="card" id="giftCard">
       <div class="chd"><h3>礼物记录</h3>
         <div class="tabs" id="giftTabs">
           <button class="tab on" data-v="user">送礼对象</button>
@@ -233,8 +248,9 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
       </div>
       <div class="list grow" id="gifts"><div class="empty">开播后可查看</div></div>
     </section>
-    <section class="card flex">
-      <div class="chd"><h3>互动评论</h3><span class="grow"></span><button class="link">设置</button></div>
+    <section class="card" id="cmtCard">
+      <div class="chd"><h3>互动评论</h3><span class="cnt" id="cmtCnt"></span>
+        <span class="grow"></span><button class="link">设置</button></div>
       <div class="list grow" id="comments"><div class="empty">开播后可查看</div></div>
     </section>
   </aside>
@@ -329,7 +345,9 @@ function render(d){
   const vs = act.violations||[];
   $('vioCnt').textContent = '(' + vs.length + ')';
   setHTML('vio', vs.length ? vs.map(v=>
-    `<div class="vitem" title="${esc(v.text)}">${esc(v.ts)} ${esc(v.nick)}：${esc(v.text)}</div>`).join('')
+    `<div class="vitem"><span class="vn">${esc(v.nick)}</span>
+      <span class="vt">${esc(v.text)}</span>
+      ${v.why?`<span class="vw">${esc(v.why)}</span>`:''}</div>`).join('')
     : '<div class="empty">暂无提醒</div>');
 
   // ---- 礼物
@@ -348,6 +366,8 @@ function render(d){
 
   // ---- 评论：优先用原始弹幕流（收到即显示），回复稍后补到同一条上
   const cs = (d.feed && d.feed.length) ? d.feed : (act.comments||[]);
+  const replied = cs.filter(c=>c.reply).length;
+  $('cmtCnt').textContent = cs.length ? `(${cs.length} 条 · 已回 ${replied})` : '';
   setHTML('comments', cs.length ? cs.map(c=>
     `<div class="citem"><div class="crow2"><span class="cn">${esc(c.nick)}</span>
       <span class="ct">${esc(c.text)}</span></div>

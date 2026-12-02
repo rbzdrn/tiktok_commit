@@ -1,16 +1,29 @@
-# 抖音弹幕实时监听器
+# 抖音 / 快手弹幕实时监听 + 直播中控台
 
-打开抖音网页直播间，把弹幕实时抓出来。不逆向、不抓 WebSocket、不解 protobuf。
+打开网页直播间，把弹幕实时抓出来。不逆向、不抓 WebSocket、不解 protobuf。
+
+**只想看弹幕** → `python danmaku_live.py`；
+**要整个中控台（分类 + 话术 + 看板）** → `python start.py 直播间地址`。
 
 ## 目录结构
 
 | 目录 / 文件 | 放什么 | 启动方式 |
 |---|---|---|
+| `start.py` | **统一入口：中控台**（= `python -m agent.main`） | `python start.py <直播间>` |
+| `agent/` | 直播中控台 | `python -m agent.main` |
 | `douyin/` | 抖音采集、词云、选房 | `python douyin/start.py` |
 | `kuaishou/` | 快手采集（DOM / WS / 直连）、选房 | `python kuaishou/start.py` |
 | `danmaku_base.py` | 两个平台共用的数据结构与输出管道 | — |
 | `danmaku_live.py` | 跨平台实时监看（终端 + 网页） | `python danmaku_live.py` |
-| `agent/` | 直播中控台 | `python -m agent.main` |
+
+## 最常用的一条命令
+
+```
+python start.py https://live.douyin.com/230676653156
+```
+
+启动后终端打横幅（看板地址、直播间、平台、模式、审计文件），
+并自动打开**看板 + 直播间**两个页面。改直播间就是 Ctrl+C 换一个地址重跑。
 
 ## 跑起来
 
@@ -169,8 +182,23 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 **真实直播间**（抓真实弹幕，仍然生成但不发送）
 
 ```
-.\.venv\Scripts\python.exe -X utf8 -m agent.main --shadow
+.\.venv\Scripts\python.exe -X utf8 start.py https://live.douyin.com/230676653156 --shadow
 ```
+
+`start.py` 是根目录的统一入口，跟 `python -m agent.main` 完全一样。
+最常用的一条命令就是在终端里把直播间地址跟在后面：
+
+```
+python start.py 230676653156                  # 裸号：会追问一句是抖音还是快手
+python start.py https://live.douyin.com/230676653156
+```
+
+启动后终端会打出一块横幅，里面有**看板地址**（端口被占会自动顺延，
+横幅上是实际在用的那个）、直播间、平台、发送模式和审计文件路径。
+默认还会把**看板和直播间两个页面**一起用默认浏览器打开——
+把看板摆在副屏当背景、手机或另一个窗口看直播间，
+不用自己想开哪几个标签页。不想要直播间那个页面就加 `--no-open-room`，
+两个都不开就 `--no-open`。
 
 不带房间号启动会先问你一句，直接粘贴直播间地址（或快手号 / 抖音号）回车即可：
 
@@ -180,13 +208,15 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 
 回车 = 用配置里那个；粘贴带 `kuaishou.com` / `douyin.com` 的地址会自动切平台；
 只给裸号会追问一句是快手还是抖音（猜错会静默跑成 0 条，所以不猜）。
-后台/定时启动加 `--no-ask` 跳过提问，也可以直接把地址当参数传：
+后台/定时启动加 `--no-ask` 跳过提问，也可以直接把地址当参数传
+（位置参数和 `--room` 两种写法都认）：
 
 ```
-.\.venv\Scripts\python.exe -X utf8 -m agent.main --shadow "https://live.kuaishou.com/u/Ty66699987"
+.\.venv\Scripts\python.exe -X utf8 start.py --shadow "https://live.kuaishou.com/u/Ty66699987"
+.\.venv\Scripts\python.exe -X utf8 start.py --shadow --room "https://live.douyin.com/230676653156"
 ```
 
-浏览器开 `http://127.0.0.1:8902`。加 `--live-send` 才会真的往直播间发送。
+加 `--live-send` 才会真的往直播间发送。
 
 三种发送模式的区别是**「发没发出去」这一列诚实不诚实**：
 
@@ -204,18 +234,21 @@ jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈"
 | 参数 | 作用 |
 |---|---|
 | `room` | 直播间地址或 id，不给就用 `agent/data/config.json` 里的 |
+| `--room` | 同上，等价于位置参数（`--room` 写法也认） |
 | `--platform` | `kuaishou` / `douyin`；不传则按 room 地址自动判断，认不出用配置里的 |
 | `--ask-room` | 启动前提示输入房间号（不给 room 参数时默认就会问） |
 | `--no-ask` | 不问，直接用参数或配置里的房间（后台/定时启动用） |
-| `--port` | 看板端口，默认 8902 |
+| `--port` | 看板端口，默认 8902；**只在显式指定时才严格要求**，不指定就自动找空端口 |
 | `--demo` | 假弹幕演示，不启动浏览器 |
 | `--demo-speed` | 假弹幕平均间隔秒，默认 1.2 |
 | `--duration` | 跑多少秒后退出，0 = 一直跑 |
 | `--headless` | 无头浏览器 |
-| `--user-data` | Chrome 用户目录（要登录态时用） |
+| `--user-data` | 浏览器用户目录（要登录态时用） |
+| `--source` | 快手弹幕来源：`ws`（默认，WebSocket 旁路）/ `dom`（页面轮询）；抖音没有 ws 版 |
 | `--shadow` | 只读：生成但不发送（审核期/别人直播间） |
 | `--live-send` | 真发送（默认演练） |
-| `--no-open` | 不自动开浏览器 |
+| `--no-open` | 不自动打开浏览器（看板和直播间都不开） |
+| `--no-open-room` | 只开看板，不额外打开直播间网页 |
 | `--audit` | 指定审计 CSV 路径 |
 | `--no-audit` | 不写审计文件 |
 

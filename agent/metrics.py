@@ -317,9 +317,14 @@ class Metrics:
             ][::-1],
             "active_users": top,
             "violations": [
-                {"nick": d.nickname or "匿名", "text": d.text or "", "ts": d.ts}
+                {"nick": d.nickname or "匿名", "text": d.text or "", "ts": d.ts,
+                 # gate.reason 里能看到是哪个词触发的（如「辱骂：垃圾」），
+                 # 只说"被拦了"对复盘没用——得知道拦得对不对。
+                 "why": (d.gate.reason if d.gate and not d.gate.passed else ""),
+                 "gate": (d.gate.blocked_by if d.gate else "") or "",
+                 "intent": d.intent.label if d.intent else "unknown"}
                 for d in chats if d.intent and d.intent.label == "hostile"
-            ][-10:][::-1],
+            ][-20:][::-1],
         }
 
     def top_questions(self, n: int = 8) -> list[dict]:
