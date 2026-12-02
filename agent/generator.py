@@ -20,6 +20,13 @@ from .models import Intent, Reply
 # 反套路：同样的开场不要连着用
 _openers = ["", "", "", "宝子，", "姐妹，", "同学，", "这位朋友，"]
 
+# 知识库问答类型 -> 中文标签，拼进模型上下文时用
+_QA_CN = {
+    "price": "价格", "stock": "库存", "spec": "规格", "material": "材质",
+    "usage": "用法", "ship": "物流", "promo": "活动", "service": "售后",
+    "buy": "购买",
+}
+
 
 class Generator:
     def __init__(self, llm=None, use_llm: bool = False, seed: int | None = None):
@@ -68,16 +75,57 @@ class Generator:
                      "template", "order:urge", 0.9)
 
     def _llm_reply(self, text: str, intent: Intent, nickname: str) -> str | None:
-        # 只有商品咨询才带「当前商品」；闲聊带上它，模型会硬塞推销
+        # 只有商品咨询才带商品资料；闲聊带上它，模型会硬塞推销
         prod = self.current.name if intent.label == "product_qa" else ""
+        ctx = {"nickname": nickname, "product": prod}
+        if intent.label == "product_qa":
+            ctx["kb"] = self._kb_context(text)
         try:
-            got = self.llm.write_reply(text, context={
-                "nickname": nickname, "product": prod,
-            })
+            got = self.llm.write_reply(text, context=ctx)
         except Exception:
             return None
         got = self._clean(got or "")
         return got if len(got) >= 2 else None
+
+    def _retrieve(self, text: str, top: int = 2) -> list:
+        """按别名/名称字面重叠做轻量检索，不引入向量库。
+
+        真实弹幕经常只提一两个关键词（"炸锅"、"枕头"），所以别名命中
+        权重最高；名称里的汉字重叠作为补充，分数低只用来补位。
+        """
+        text_chars = set(re.findall(r"[\u4e00-\u9fff]", text))
+        scored: list[tuple[float, object]] = []
+        for p in kb.PRODUCTS:
+            score = sum(len(a) for a in p.aliases if a and a in text)
+            name_chars = set(re.findall(r"[\u4e00-\u9fff]", p.name))
+            score += len(name_chars & text_chars) * 0.5
+            if score > 0:
+                scored.append((score, p))
+        scored.sort(key=lambda x: -x[0])
+        return [p for _, p in scored[:top]]
+
+    def _kb_context(self, text: str) -> str:
+        """当前在讲的款 + 关键词检索 top-2，拼成模型可引用的资料块。"""
+        prods = []
+        for p in [self.current] + self._retrieve(text, 2):
+            if p not in prods:
+                prods.append(p)
+
+        lines = ["可引用的商品资料（只根据这些回答，资料里没有的不要编）："]
+        for p in prods:
+            parts = [f"商品：{p.name}", f"价格：{p.price}",
+                     f"库存：{p.stock or '以直播间为准'}"]
+            if p.spec:
+                parts.append(f"规格：{p.spec}")
+            if p.material:
+                parts.append(f"材质：{p.material}")
+            if p.ship:
+                parts.append(f"物流：{p.ship}")
+            for qa in p.qa[:4]:
+                label = _QA_CN.get(qa.intent_key, "问答")
+                parts.append(f"{label}：{qa.answer}")
+            lines.append("- " + "；".join(parts))
+        return "\n".join(lines)
 
     def note_mention(self, text: str) -> None:
         """谁提到哪个商品，current 切过去。主链路每来一条弹幕都可以调。"""

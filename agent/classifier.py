@@ -180,3 +180,95 @@ class Classifier:
         # 相似度置信度按比例缩放，最高 0.85（永远低于规则命中，避免误判盖住规则）
         conf = min(0.85, 0.5 + best_score * 0.5)
         return Intent(best_label, conf, f"相似「{best_proto}」({best_score:.2f})")
+
+
+# ---------------------------------------------------------------- 情感（纯规则）
+#
+# 只做三分类，不调模型：直播弹幕要即时出数，模型一次调用 1 秒起，等不起。
+# 难点是否定：中文里「不错 / 不贵 / 没问题」都是正面，不能因为命中了
+# 「错 / 贵 / 问题」就判差评。做法是先按最长词匹配，再看词前面有没有
+# 否定前缀（不 / 没 / 别 …），有就把极性翻转。
+
+SENTIMENT_LABELS = {"positive": "点赞", "negative": "差评", "neutral": "中性"}
+
+POSITIVE_WORDS = [
+    "太棒了", "太棒", "非常棒", "真棒", "好棒", "很棒", "棒极了", "棒",
+    "不错", "好评", "点赞", "满意", "喜欢", "爱了", "买爆", "支持",
+    "便宜", "实惠", "划算", "值得", "值", "给力", "厉害", "专业",
+    "靠谱", "放心", "推荐", "真香", "完美", "优秀", "谢谢", "感谢",
+    "关注了", "好看", "好听", "好用", "好吃", "好喝",
+    "牛啊", "太牛", "真牛", "牛逼", "牛批", "牛掰",
+    "可以啊", "可以的", "好", "赞",
+]
+
+NEGATIVE_WORDS = [
+    "太差了", "很差", "特别差", "差评", "差劲", "差",
+    "太贵", "好贵", "贵",
+    "假货", "假的", "假",
+    "坑人", "坑", "垃圾", "退货", "退款", "骗子", "骗", "翻车",
+    "难用", "失望", "难吃", "难喝", "难看", "不好", "不行", "不值",
+    "太烂", "烂", "劣质", "无语", "恶心", "黑心", "虚假",
+    "名不副实", "浪费钱", "浪费", "后悔", "上当", "忽悠", "缺斤少两",
+    "毛病", "问题", "举报", "投诉", "太吵", "臭",
+]
+
+# 这些片段里的字不能当情感词，先替换成空格。
+# 例：「你好」里的「好」、「差不多」里的「差」、「牛奶」里的「牛」。
+_SENTIMENT_MASK = re.compile(
+    r"你好|您好|大家好|早上好|晚上好|下午好|晚安|哈喽|hello|hi|"
+    r"好久不见|好久|好像|好吗|好不好|好在|"
+    r"差不多|差点|差一点|时差|"
+    r"牛奶|牛肉|牛油|牛角|牛腩|牛排|"
+    r"假期|假装|"
+    r"可以吗|可不可以|能不能|是不是|有没有|对不对|"
+    r"问题吗|问题么",
+    re.I,
+)
+
+# 否定前缀，长的放前面，避免「不怎么」只匹配到「不」
+_NEG_PREFIXES = tuple(sorted(
+    ("不怎么", "不太", "不够", "没有", "不是", "不", "没", "别", "无", "未", "非"),
+    key=len, reverse=True,
+))
+
+_SENT_WORDS = sorted(set(POSITIVE_WORDS) | set(NEGATIVE_WORDS), key=len, reverse=True)
+_SENT_RE = re.compile("|".join(re.escape(w) for w in _SENT_WORDS))
+_POS_SET = set(POSITIVE_WORDS)
+
+
+def _negated(text: str, start: int) -> bool:
+    for p in _NEG_PREFIXES:
+        if start >= len(p) and text[start - len(p):start] == p:
+            return True
+    return False
+
+
+def classify_sentiment(text: str) -> str:
+    """中性 / 差评 / 点赞。negative 优先于 positive；空文本 neutral。
+
+    纯规则、无状态、线程安全。返回 positive / negative / neutral。
+    """
+    s = (text or "").strip()
+    if not s:
+        return "neutral"
+
+    s = _SENTIMENT_MASK.sub(" ", s)
+    pos = neg = 0
+    for m in _SENT_RE.finditer(s):
+        word = m.group(0)
+        is_pos = word in _POS_SET
+        # 正向词被否定 -> 负向；负向词被否定 -> 正向。
+        if is_pos != _negated(s, m.start()):
+            pos += 1
+        else:
+            neg += 1
+
+    # 「666」这类纯数字互动也是点赞
+    if re.search(r"6{3,}|６{3,}", s):
+        pos += 1
+
+    if neg > 0:
+        return "negative"
+    if pos > 0:
+        return "positive"
+    return "neutral"

@@ -87,9 +87,12 @@ class LLMClient:
     def write_reply(self, text: str, context: dict | None = None) -> str | None:
         context = context or {}
         prod = (context.get("product") or "").strip()
+        kb_ctx = (context.get("kb") or "").strip()
         prompt = f"弹幕：{text}"
         if prod:
             prompt += f"\n当前在讲的商品：{prod}"
+        if kb_ctx:
+            prompt += f"\n{kb_ctx}"
         return self._chat([
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": prompt},

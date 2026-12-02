@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -133,11 +135,93 @@ PRODUCTS: list[Product] = [
 
 # 商品别名 -> Product
 _ALIAS: dict[str, Product] = {}
+
+
+def _rebuild_alias() -> None:
+    _ALIAS.clear()
+    for p in PRODUCTS:
+        _ALIAS[p.pid.lower()] = p
+        for a in p.aliases:
+            if a:
+                _ALIAS[a] = p
+
+
+def _find_existing(name: str, aliases: list[str]) -> Product | None:
+    for p in PRODUCTS:
+        if p.name == name:
+            return p
+        if any(a in p.aliases for a in aliases):
+            return p
+    return None
+
+
+def _load_external_products() -> None:
+    """合并 agent/data/kb.json。缺文件 / 格式不对都不报错，直播不能因此起不来。
+
+    外置条目字段：{name, price, stock, aliases[], qa:[{q,a}]}。
+    同名（或别名重叠）的商品与内置条目合并，只补充价格/库存/别名/问答。
+    """
+    path = Path(__file__).resolve().parent / "data" / "kb.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+
+    items = raw.get("products") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return
+
+    next_id = 900
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+        if name not in aliases:
+            aliases.append(name)
+        price = str(item.get("price") or "").strip()
+        stock = str(item.get("stock") or "").strip()
+
+        qa: list[QAPair] = []
+        for i, pair in enumerate(item.get("qa") or []):
+            if not isinstance(pair, dict):
+                continue
+            q = str(pair.get("q") or "").strip()
+            a = str(pair.get("a") or "").strip()
+            if q and a:
+                qa.append(QAPair(f"qa{i + 1}", [re.escape(q)], a))
+
+        existing = _find_existing(name, aliases)
+        if existing is not None:
+            if price:
+                existing.price = price
+            if stock:
+                existing.stock = stock
+            for a in aliases:
+                if a not in existing.aliases:
+                    existing.aliases.append(a)
+            existing.qa.extend(qa)
+            continue
+
+        next_id += 1
+        PRODUCTS.append(Product(
+            pid=f"X{next_id}",
+            name=name,
+            aliases=aliases,
+            price=price or "以直播间为准",
+            origin_price=price,
+            stock=stock or "以直播间为准",
+            spec="", material="", usage="", ship="", promo="", service="",
+            qa=qa,
+        ))
+
+
 for _p in PRODUCTS:
-    _ALIAS[_p.pid.lower()] = _p
-    for _a in _p.aliases:
-        _ALIAS[_a] = _p
     _p.qa = _std_qa(_p)
+_load_external_products()
+_rebuild_alias()
 
 
 def find_product(text: str) -> Product | None:

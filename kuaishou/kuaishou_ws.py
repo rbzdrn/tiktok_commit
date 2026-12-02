@@ -238,6 +238,8 @@ class KuaishouWSListener:
 
         self.room = KuaishouListener._normalize_room(room)
         self.room_id = self.room.rstrip("/").rsplit("/", 1)[-1]
+        # 终端里输入新房间时只置标记，由采集线程自己导航，避免跨线程操作页面
+        self._pending_room: str | None = None
         self.drain_interval = drain_interval
         self.headless = headless
         self.user_data = user_data
@@ -525,6 +527,11 @@ class KuaishouWSListener:
         except Exception as e:
             self._log(f"[warn] dump: {type(e).__name__}: {e}")
 
+    def switch_room(self, room: str) -> str:
+        """运行中切直播间。只登记，采集线程下一轮自己重载页面。"""
+        self._pending_room = (room or "").strip()
+        return self._pending_room
+
     def _run(self) -> None:
         try:
             self._open()
@@ -540,6 +547,20 @@ class KuaishouWSListener:
 
         while not self._stop.is_set():
             try:
+                if self._pending_room:
+                    pend, self._pending_room = self._pending_room, None
+                    try:
+                        self.room = KuaishouListener._normalize_room(pend)
+                        self.room_id = self.room.rstrip("/").rsplit("/", 1)[-1]
+                        self._log(f"[room] 切换到 {self.room}")
+                        self._reload()
+                        t_open = time.time()
+                        warned = False
+                        last_frames = 0
+                    except Exception as e:
+                        self._log(f"[room] 切换失败：{type(e).__name__}: {e}")
+                    continue
+
                 n = self._drain_once()
                 if n:
                     self.state = "ok"

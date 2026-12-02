@@ -96,6 +96,9 @@ class Decision:
     sent: bool = False
     send_result: str = "skipped"    # sent / shadowed / send_failed / send_unverified / skipped
 
+    # 评论情感：positive / negative / neutral（纯规则，见 classifier.classify_sentiment）
+    sentiment: str = "neutral"
+
     # 延迟分解（毫秒）
     lat_classify_ms: int = 0
     lat_generate_ms: int = 0
@@ -203,5 +206,6 @@ class Decision:
             "gate_reason": self.gate.reason if self.gate else "",
             "sent": self.sent,
             "send_result": self.send_result,
+            "sentiment": self.sentiment,
             "lat": self.lat_total_ms,
         }

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import random
+import re
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from queue import Empty, Queue
 
@@ -80,6 +82,176 @@ def demo_feed(core: AgentCore, mode: str = "mixed", interval: float = 1.2, stop:
         time.sleep(max(0.05, interval + rng.uniform(-0.35, 0.55)))
 
 
+# ---------------------------------------------------------------- 情感总结
+
+# 本地兜底用的关键词表：先从样本里数这些词，不够 3 个再用 n-gram 补。
+_FALLBACK_KEYWORDS = list(dict.fromkeys([
+    "价格", "质量", "物流", "发货", "包装", "味道", "口感", "服务", "客服",
+    "售后", "性价比", "赠品", "态度", "快递", "库存", "优惠", "便宜", "划算",
+    "好用", "难用", "好吃", "难吃", "太贵", "垃圾", "骗子", "退货", "退款",
+    "翻车", "失望", "正品", "假货", "效果", "颜值", "好看", "不错", "喜欢",
+    "满意", "谢谢", "支持", "点赞", "推荐", "专业", "讲得", "靠谱", "问题",
+    "毛病", "举报", "投诉", "假", "贵",
+]))
+
+# n-gram 兜底时不能出现在关键词里的虚词/语气词
+_NGRAM_BAD = set("的了是在我你他她它们这那有和就都也还又再会能要真太很挺")
+
+
+def _ngram_candidates(text: str) -> list[str]:
+    out = []
+    for seg in re.findall(r"[\u4e00-\u9fff]+", text or ""):
+        for n in (2, 3, 4):
+            for i in range(len(seg) - n + 1):
+                tok = seg[i:i + n]
+                if any(ch in _NGRAM_BAD for ch in tok):
+                    continue
+                out.append(tok)
+    return out
+
+
+def _top_phrases(texts: list[str], n: int = 3) -> list[str]:
+    """样本中出现频次最高的关键词/短语。纯本地，不依赖模型。"""
+    cnt: Counter = Counter()
+    for t in texts:
+        for kw in _FALLBACK_KEYWORDS:
+            if kw in t:
+                cnt[kw] += 1
+    picked: list[str] = []
+    for kw, _ in cnt.most_common():
+        if any(kw in p or p in kw for p in picked):
+            continue
+        picked.append(kw)
+        if len(picked) >= n:
+            return picked
+
+    # 关键词不够就用 2~4 字 n-gram 补，优先两字词，避免拼出半截短语
+    grams: Counter = Counter()
+    for t in texts:
+        grams.update(set(_ngram_candidates(t)))
+    for tok, _ in sorted(grams.items(), key=lambda x: (-x[1], len(x[0]) != 2, -len(x[0]))):
+        if any(tok in p or p in tok for p in picked):
+            continue
+        picked.append(tok)
+        if len(picked) >= n:
+            break
+    return picked
+
+
+def _clip(s: str, limit: int = 40) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def _fallback_summary(texts: list[str], label: str, total: int | None = None) -> list[str]:
+    n = len(texts) if total is None else int(total)
+    if n <= 0:
+        return []
+    phrases = _top_phrases(texts, 3)
+    if not phrases:
+        return [f"共 {n} 条{label}"]
+    return [_clip(f"共 {n} 条{label}，集中在：{'、'.join(phrases)}")]
+
+
+def _llm_summary(llm, texts: list[str], label: str) -> list[str]:
+    """只把样本文本喂给模型，要求 2~3 条短句；任何失败都返回空走本地兜底。"""
+    if llm is None or not getattr(llm, "ready", False) or not texts:
+        return []
+    sample = "\n".join(str(t)[:80] for t in texts[:40])
+    prompt = (
+        f"以下是直播间观众的{label}评论，每行一条：\n{sample}\n\n"
+        f"请只根据这些评论归纳 2-3 条短句，每条不超过 40 字，每行一条。"
+        "不要编号、不要解释、不要编造评论里没有的信息。"
+    )
+    try:
+        raw = llm._chat([
+            {"role": "system", "content": "你只做归纳，不编造，只输出中文短句。"},
+            {"role": "user", "content": prompt},
+        ], max_tokens=140, temperature=0.2)
+    except Exception:
+        return []
+    if not raw:
+        return []
+
+    out: list[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        s = re.sub(r"^\s*(?:[-*•·]|\d+[.、)）]|[一二三四五六七八九十]+[.、)）])\s*", "", s)
+        s = s.strip("“”\"'` ")
+        if not s or s in out:
+            continue
+        out.append(_clip(s))
+        if len(out) >= 3:
+            break
+    return out
+
+
+class SentimentHolder:
+    """总结结果 holder。后台线程写，HTTP 线程读，必须加锁。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data = {
+            "counts": {"positive": 0, "negative": 0, "neutral": 0},
+            "positive_summary": [],
+            "negative_summary": [],
+            "updated": "",
+        }
+
+    def update(self, counts: dict, positive: list[str], negative: list[str]) -> None:
+        with self._lock:
+            self._data = {
+                "counts": dict(counts),
+                "positive_summary": list(positive),
+                "negative_summary": list(negative),
+                "updated": time.strftime("%H:%M:%S"),
+            }
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "counts": dict(self._data["counts"]),
+                "positive_summary": list(self._data["positive_summary"]),
+                "negative_summary": list(self._data["negative_summary"]),
+                "updated": self._data["updated"],
+            }
+
+
+def _refresh_sentiment(core: AgentCore, llm, holder: SentimentHolder) -> None:
+    counts = core.metrics.sentiment_stats()
+    samples = core.metrics.sentiment_samples()
+    pos_texts = [s.get("text", "") for s in samples["positive"]]
+    neg_texts = [s.get("text", "") for s in samples["negative"]]
+    pos = _llm_summary(llm, pos_texts, "好评") or _fallback_summary(
+        pos_texts, "好评", counts.get("positive", 0))
+    neg = _llm_summary(llm, neg_texts, "差评") or _fallback_summary(
+        neg_texts, "差评", counts.get("negative", 0))
+    holder.update(counts, pos, neg)
+
+
+def start_sentiment_thread(core: AgentCore, llm, holder: SentimentHolder,
+                           stop: threading.Event | None = None,
+                           first_delay: float = 30.0, interval: float = 90.0) -> threading.Thread:
+    """启动后 30 秒先跑一次，之后每 90 秒刷新一次。"""
+    stop = stop or threading.Event()
+
+    def loop():
+        if stop.wait(first_delay):
+            return
+        while not stop.is_set():
+            try:
+                _refresh_sentiment(core, llm, holder)
+            except Exception as e:
+                print(f"[sentiment] 总结失败：{type(e).__name__}: {e}",
+                      file=sys.stderr, flush=True)
+            if stop.wait(interval):
+                return
+
+    t = threading.Thread(target=loop, daemon=True, name="sentiment-summary")
+    t.start()
+    return t
+
+
 # ---------------------------------------------------------------- 组装
 
 def build(cfg: Config, page_provider=None, llm=None, seed=None,
@@ -92,7 +264,8 @@ def build(cfg: Config, page_provider=None, llm=None, seed=None,
     return core, hub
 
 
-def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener_getter=None):
+def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener_getter=None,
+                  sentiment_getter=None):
     def get_state() -> dict:
         listener = listener_getter() if listener_getter else None
         if listener is not None:
@@ -111,6 +284,15 @@ def make_state_fn(core: AgentCore, hub: StatsHub, cfg: Config, listener_getter=N
         snap["top_questions"] = core.metrics.top_questions(8)
         snap["activity"] = core.metrics.activity()
         snap["feed"] = core.metrics.feed_latest(40)
+        try:
+            snap["sentiment"] = (sentiment_getter() if sentiment_getter
+                                 else {"counts": core.metrics.sentiment_stats(),
+                                       "positive_summary": [], "negative_summary": [],
+                                       "updated": ""})
+        except Exception:
+            snap["sentiment"] = {"counts": core.metrics.sentiment_stats(),
+                                 "positive_summary": [], "negative_summary": [],
+                                 "updated": ""}
         # 告警
         alerts = []
         sil = snap["silence_sec"]
@@ -170,8 +352,8 @@ def _banner(url: str, cfg, audit=None, demo: bool = False) -> None:
     for k, v in lines:
         print(f"  {k}：{v}", flush=True)
     print(bar, flush=True)
-    print("  改直播间：Ctrl+C 停掉，重新运行 python start.py 房间号", flush=True)
-    print("  按 Ctrl+C 停止", flush=True)
+    print("  换直播间：直接在这里输入新的地址/房间号并回车，不用重启", flush=True)
+    print("  输入 q 或按 Ctrl+C 停止", flush=True)
     print(bar + "\n", flush=True)
 
 
@@ -385,10 +567,15 @@ def main(argv=None):
     core, hub = build(cfg, page_provider=None, llm=llm, seed=7 if args.demo else None,
                       audit=audit, max_sends=args.max_sends)
 
+    # 评论情感总结：后台线程，启动 30s 后跑第一次，之后每 90s 刷新。
+    sent_holder = SentimentHolder()
+    start_sentiment_thread(core, llm, sent_holder, stop)
+
     # 采集器在下面才创建，看板拿它的方式只能是个延迟取值的壳子。
     holder: dict = {"listener": None}
 
-    server = ConsoleServer(make_state_fn(core, hub, cfg, lambda: holder["listener"]),
+    server = ConsoleServer(make_state_fn(core, hub, cfg, lambda: holder["listener"],
+                                         sent_holder.snapshot),
                            make_control_fn(core),
                            port=_pick_port("127.0.0.1", cfg.http_port, tries=1 if args.port else 20)
                            ).start()
@@ -476,6 +663,45 @@ def main(argv=None):
             print(f"[error] 采集器启动失败：{type(e).__name__}: {e}",
                   file=sys.stderr, flush=True)
             print(f"[error] 看板仍在运行，但收不到弹幕。地址：{url}", flush=True)
+
+    # 运行中换直播间：终端里直接输入新的地址/房间号回车，看板跟着切
+    if listener is not None:
+        def _apply_room(raw: str) -> None:
+            raw = (raw or "").strip().strip('"').strip("'")
+            if not raw:
+                return
+            plat = detect_platform(raw) or cfg.platform
+            if plat != cfg.platform:
+                print(f"[room] 这是 {plat} 的链接，当前采集器是 {cfg.platform}，"
+                      f"跨平台请重启进程", flush=True)
+                return
+            if not hasattr(listener, "switch_room"):
+                print("[room] 当前采集器不支持热切换，请重启", flush=True)
+                return
+            cfg.room_id = raw
+            try:
+                cfg.save()
+            except Exception:
+                pass
+            listener.switch_room(raw)
+            print(f"[room] 已切到：{_room_url(raw, cfg.platform) or raw}", flush=True)
+
+        def _stdin_loop() -> None:
+            try:
+                for line in sys.stdin:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    if s.lower() in ("q", "quit", "exit"):
+                        print("[room] 收到退出指令", flush=True)
+                        stop.set()
+                        break
+                    _apply_room(s)
+            except Exception:
+                pass
+
+        threading.Thread(target=_stdin_loop, daemon=True, name="room-switch").start()
+        print("[room] 换直播间：直接输入新的地址/房间号并回车；输入 q 退出", flush=True)
 
     # 链接再打一遍在最末尾：终端里往上翻很难，最后一行才是会一直停在眼前的。
     print(f"\n>>> 中控台地址（复制到浏览器）：{url}\n", flush=True)

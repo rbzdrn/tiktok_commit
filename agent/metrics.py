@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections import Counter, defaultdict, deque
 
+from .classifier import classify_sentiment
 from .models import INTENT_LABELS
 
 
@@ -45,6 +47,11 @@ class Metrics:
         self.events: deque = deque(maxlen=500)
         # 原始弹幕流：收到即入列，不等分类/生成完成，保证评论区实时
         self.feed: deque = deque(maxlen=400)
+        # 评论情感：三项计数 + 最近样本（供后台总结用）
+        self.by_sentiment: Counter = Counter({"positive": 0, "negative": 0, "neutral": 0})
+        self.positive_samples: deque = deque(maxlen=50)
+        self.negative_samples: deque = deque(maxlen=50)
+        self._sent_lock = threading.Lock()
 
     # ---------------- 写入
 
@@ -55,18 +62,31 @@ class Metrics:
             self.user_first.setdefault(d.nickname, now)
             self.user_last[d.nickname] = now
 
+        if d.msg_kind == "chat":
+            sent = getattr(d, "sentiment", "neutral") or "neutral"
+            with self._sent_lock:
+                self.by_sentiment[sent] += 1
+                if sent in ("positive", "negative"):
+                    sample = {"nick": d.nickname or "匿名",
+                              "text": d.text or "", "ts": d.ts}
+                    (self.positive_samples if sent == "positive"
+                     else self.negative_samples).append(sample)
+
         if d.sent:
             self.pending_reaction[d.seq] = (now + 30.0, d.nickname, now)
 
     def feed_add(self, msg) -> None:
         nick = getattr(msg, "nickname", "") or "匿名"
+        text = getattr(msg, "content", "") or ""
+        kind = getattr(msg, "msg_kind", None) or getattr(msg, "kind", "chat")
         self.feed.append({
             "ts": getattr(msg, "ts", time.strftime("%H:%M:%S")),
             "epoch_ms": getattr(msg, "epoch_ms", int(time.time() * 1000)),
             "nick": nick,
-            "text": getattr(msg, "content", "") or "",
-            "kind": getattr(msg, "msg_kind", None) or getattr(msg, "kind", "chat"),
+            "text": text,
+            "kind": kind,
             "reply": "", "sent": False, "intent": "", "send_result": "",
+            "sentiment": classify_sentiment(text) if kind == "chat" else "neutral",
         })
 
     def feed_attach(self, d) -> None:
@@ -79,7 +99,20 @@ class Metrics:
                 it["sent"] = bool(getattr(d, "sent", False))
                 it["intent"] = d.intent.label if getattr(d, "intent", None) else ""
                 it["send_result"] = getattr(d, "send_result", "") or ""
+                it["sentiment"] = getattr(d, "sentiment", "neutral") or "neutral"
                 break
+
+    # ---------------- 情感统计
+
+    def sentiment_stats(self) -> dict:
+        with self._sent_lock:
+            return {k: int(self.by_sentiment.get(k, 0))
+                    for k in ("positive", "negative", "neutral")}
+
+    def sentiment_samples(self) -> dict:
+        with self._sent_lock:
+            return {"positive": list(self.positive_samples),
+                    "negative": list(self.negative_samples)}
 
     def feed_latest(self, n: int = 40) -> list[dict]:
         return list(self.feed)[-n:][::-1]

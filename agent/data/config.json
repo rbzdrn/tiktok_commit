@@ -1,8 +1,8 @@
 {
-  "platform": "kuaishou",
-  "room_id": "https://live.kuaishou.com/u/3xz96kaifhw8ec4",
+  "platform": "douyin",
+  "room_id": "https://live.douyin.com/61400339422",
   "self_nickname": "祈的祈呀",
-  "http_port": 8935,
+  "http_port": 8977,
   "risk": {
     "auto_allowed": [
       "product_qa",
@@ -17,7 +17,7 @@
     "hourly_max": 120
   },
   "send": {
-    "mode": "shadow",
+    "mode": "live",
     "verify_delay": 1.5,
     "verify_timeout": 3.0,
     "account": "main"

@@ -9,7 +9,7 @@ from collections import deque
 from typing import Callable
 
 from .audit import AuditLog
-from .classifier import Classifier
+from .classifier import Classifier, classify_sentiment
 from .config import Config
 from .generator import Generator
 from .metrics import Metrics
@@ -82,6 +82,7 @@ class AgentCore:
             intent=Intent("unknown", 0.0, ""),
             reply=None,
             gate=None,
+            sentiment=classify_sentiment(text) if kind == "chat" else "neutral",
         )
 
         # 自己的发言会经 WS 回流，先排除，否则会自己回自己

@@ -348,6 +348,8 @@ class DanmakuListener:
                  reconnect_max: int = 5,
                  verbose: bool = True):
         self.url, self.room_id = normalize_room(room)
+        # 终端切换房间：只登记，页面导航由采集线程自己做
+        self._pending_room: str | None = None
         self.drain_interval = max(0.05, drain_interval)
         self.headless = headless
         self.user_data = user_data
@@ -551,6 +553,11 @@ class DanmakuListener:
             time.sleep(3)
             return False
 
+    def switch_room(self, room: str) -> str:
+        """运行中切直播间。注意：切换会重载页面，老房间的统计不再累计。"""
+        self._pending_room = (room or "").strip()
+        return self._pending_room
+
     def _loop_forever(self) -> None:
         self.started_at = time.time()
         self._open_page()
@@ -561,6 +568,18 @@ class DanmakuListener:
         try:
             while not self._stop.is_set():
                 time.sleep(self.drain_interval)
+
+                if self._pending_room:
+                    pend, self._pending_room = self._pending_room, None
+                    try:
+                        self.url, self.room_id = normalize_room(pend)
+                        print(f"[room] 切换到 {self.url}", file=sys.stderr, flush=True)
+                        if not self._reconnect("切换房间"):
+                            print("[room] 切换失败，保持原页面", file=sys.stderr)
+                    except Exception as e:
+                        print(f"[room] 切换失败：{type(e).__name__}: {e}",
+                              file=sys.stderr, flush=True)
+                    continue
 
                 try:
                     raw = self._page.run_js(JS_DRAIN)

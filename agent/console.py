@@ -82,6 +82,21 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
 /* 左：违规提醒 —— 被拦的弹幕要能一眼看完（哪个词、谁说的），
    所以让这张卡吃掉左列剩余高度，列表不再限 96px。 */
 #vioCard{flex:1;min-height:150px}
+/* 左：评论情感 */
+#sentCard{flex:0 0 auto}
+.sent-row{display:flex;gap:6px;margin-bottom:8px}
+.sent-cell{flex:1;background:#fafbfc;border:1px solid var(--line);border-radius:8px;
+  padding:6px 4px;text-align:center;display:flex;flex-direction:column;gap:1px}
+.sent-cell b{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.sent-cell span{font-size:10px;color:var(--sub)}
+.sent-cell b.sp{color:var(--green)}
+.sent-cell b.sn{color:var(--red)}
+.sent-blocks{display:flex;flex-direction:column;gap:6px}
+.sbt{font-size:11px;color:var(--sub);margin-bottom:2px}
+.slist{background:#fafbfc;border-radius:6px;padding:5px 7px;display:flex;
+  flex-direction:column;gap:3px}
+.slist .si{font-size:11.5px;color:#3f4753;line-height:1.45;word-break:break-word}
+.slist .empty{padding:6px 0;font-size:11px}
 /* 左：流量分析 */
 .dough{flex:0 0 128px;display:flex;align-items:center;justify-content:center}
 .dough canvas{width:118px;height:118px}
@@ -197,6 +212,25 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
       </div>
       <div class="dough"><canvas id="dough" width="118" height="118"></canvas></div>
       <div class="legend" id="dlegend"></div>
+    </section>
+
+    <section class="card" id="sentCard">
+      <div class="chd"><h3>评论情感</h3><span class="cnt" id="sentUpd"></span></div>
+      <div class="sent-row">
+        <div class="sent-cell"><b class="sp" id="sentPos">0</b><span>点赞</span></div>
+        <div class="sent-cell"><b id="sentNeu">0</b><span>中性</span></div>
+        <div class="sent-cell"><b class="sn" id="sentNeg">0</b><span>差评</span></div>
+      </div>
+      <div class="sent-blocks">
+        <div class="sent-block">
+          <div class="sbt">好评总结</div>
+          <div class="slist" id="sentPosList"><div class="empty">暂无</div></div>
+        </div>
+        <div class="sent-block">
+          <div class="sbt">差评总结</div>
+          <div class="slist" id="sentNegList"><div class="empty">暂无</div></div>
+        </div>
+      </div>
     </section>
 
     <section class="card" id="vioCard">
@@ -349,6 +383,20 @@ function render(d){
       <span class="vt">${esc(v.text)}</span>
       ${v.why?`<span class="vw">${esc(v.why)}</span>`:''}</div>`).join('')
     : '<div class="empty">暂无提醒</div>');
+
+  // ---- 评论情感
+  const se = d.sentiment||{}, sc = se.counts||{};
+  $('sentPos').textContent = fmt(sc.positive||0);
+  $('sentNeu').textContent = fmt(sc.neutral||0);
+  $('sentNeg').textContent = fmt(sc.negative||0);
+  $('sentUpd').textContent = se.updated ? '更新 ' + se.updated : '';
+  const posSum = se.positive_summary||[], negSum = se.negative_summary||[];
+  setHTML('sentPosList', posSum.length ? posSum.map(x=>
+    `<div class="si">${esc(x)}</div>`).join('')
+    : '<div class="empty">暂无</div>');
+  setHTML('sentNegList', negSum.length ? negSum.map(x=>
+    `<div class="si">${esc(x)}</div>`).join('')
+    : '<div class="empty">暂无</div>');
 
   // ---- 礼物
   const gifts = act.gifts||[], rank = act.gift_rank||[];
@@ -560,6 +608,14 @@ def make_handler(get_state, on_control):
                 except Exception as e:
                     data = {"error": f"{type(e).__name__}: {e}"}
                 return self._send(200, json.dumps(data, ensure_ascii=False,
+                                                  default=str).encode("utf-8"))
+            if path == "/api/sentiment":
+                # 复用 /api/state 里的 sentiment 结构，避免两处口径漂移
+                try:
+                    sent = (get_state() or {}).get("sentiment") or {}
+                except Exception as e:
+                    sent = {"error": f"{type(e).__name__}: {e}"}
+                return self._send(200, json.dumps(sent, ensure_ascii=False,
                                                   default=str).encode("utf-8"))
             if path == "/health":
                 return self._send(200, json.dumps({"ok": True}).encode())
