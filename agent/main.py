@@ -143,6 +143,39 @@ _MODE_CN = {
 _PLATFORM_CN = {"kuaishou": "快手", "douyin": "抖音"}
 
 
+def _banner(url: str, cfg, audit=None) -> None:
+    """启动横幅。做成一块显眼的东西而不是夹在一堆日志里的一行，
+    是因为实际用的时候终端前面会滚几十行浏览器/审计日志，找那一行
+    「http://127.0.0.1:8902」要往上翻屏。flush=True 是必须的：
+    bat 里重定向或 Windows 控制台缓冲时，不 flush 会等到进程退出才显示。
+    """
+    mode = cfg.send.mode
+    lines = [
+        ("看板地址", url),
+        ("直播间", cfg.room_id or "（未配置）"),
+        ("平台", _PLATFORM_CN.get(cfg.platform, cfg.platform)),
+        ("发送模式", f"{mode}（{_MODE_CN.get(mode, mode)}）"),
+    ]
+    if audit is not None and getattr(audit, "enabled", False):
+        lines.append(("审计文件", str(audit.path)))
+    width = max(_disp_width(k) + _disp_width(v) for k, v in lines) + 6
+    bar = "=" * width
+    print("\n" + bar, flush=True)
+    print("  直播中控台已启动", flush=True)
+    print(bar, flush=True)
+    for k, v in lines:
+        print(f"  {k}：{v}", flush=True)
+    print(bar, flush=True)
+    print("  改直播间：Ctrl+C 停掉，重新运行 python start.py 房间号", flush=True)
+    print("  按 Ctrl+C 停止", flush=True)
+    print(bar + "\n", flush=True)
+
+
+def _disp_width(s: str) -> int:
+    """按终端显示宽度算（中文占两格），否则框线对不齐。"""
+    return sum(2 if ord(c) > 0x2E80 else 1 for c in str(s))
+
+
 def _ask(prompt: str) -> str:
     """读一行。Ctrl+C 直接退出；stdin 没东西可读（重定向/后台/CI）返回空串，
     让调用方退回配置值，不要卡在那儿等一个永远不会来的回车。"""
@@ -351,9 +384,7 @@ def main(argv=None):
     server = ConsoleServer(make_state_fn(core, hub, cfg, listener), make_control_fn(core),
                            port=cfg.http_port).start()
     url = server.url
-    print(f"[console] 中控台已启动：{url}")
-    print(f"[console] 发送模式：{cfg.send.mode}"
-          f"（{_MODE_CN.get(cfg.send.mode, cfg.send.mode)}）")
+    _banner(url, cfg, audit)
 
     if not args.no_open:
         try:
