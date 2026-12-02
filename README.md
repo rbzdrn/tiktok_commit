@@ -335,6 +335,17 @@ DanmakuListener  ──收──▶  core.handle_message
 - 弹幕量上千条/分钟时 Python 侧单线程处理会积压，得加队列。
 - 快手网页端没有可见的点赞计数，`likes` 恒为 null；在线人数取 `.billboard .top-count`。
 
+### 别开两个实例抢同一个浏览器
+
+一个历史 bug，现在已修，但值得知道它长什么样：采集器原来固定用 DrissionPage
+默认的 `9222` 调试端口和同一个配置目录。Edge 发现 profile 已经被占用时，**新进程
+只把网址转交给旧实例就退出了**，调试端口压根不开，上层却照样能附加成功——表现是
+「看板有数据，但房间不是你输的那个」，或者直接卡 15 秒报。
+现在 `danmaku_base.free_tcp_port()` 每次挑空闲端口、`claim_profile()` 会检测配置
+目录是否被活着的浏览器占用（占用就自动换 `<dir>-<pid>`），三个采集器启动后还会
+校验一次浏览器是否真停在目标房间。启动日志里那行
+`[browser] edge port=127.0.0.1:9223 profile=...` 就是用来确认这件事的。
+
 ## Windows 上必须关浏览器沙箱（否则一条都抓不到）
 
 `danmaku_base.make_browser_options()` 在 Windows 上会固定加上 `--no-sandbox`。
