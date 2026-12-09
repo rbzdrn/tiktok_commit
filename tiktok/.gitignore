@@ -1,0 +1,73 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 运行产物
+*.log
+*.err
+danmaku.csv
+danmaku_ks.csv
+ks_*.csv
+csv/
+rooms.json
+agent/data/audit_*.csv
+agent/data/llm_key.txt
+
+# 本地调试留下的 Chrome/Edge profile（截图用，每个几十 MB）
+.chrome-shot*/
+.chrome-*/
+.chrome*/
+.edge-*/
+.edge*/
+
+# IDE
+.idea/
+.vscode/
+
+# 开发期的一次性探测脚本（探 DOM 结构用的，结论已固化进采集器，不进库）
+probe_*.py
+_check*.py
+_find.py
+*.out
+ks_curl.txt
+
+# 临时日志（live_demo.txt / live_wzj2.txt 这类跑一遍就扔的输出）
+live_*.txt
+d[0-9].out
+d[0-9].err
+
+# 只留几张能进 README 的截图，其余不进版本库
+console*.png
+danmaku_live*.png
+live_*.png
+!console_final.png
+!console_audit.png
+!danmaku_live.png
+
+# DrissionPage 的浏览器配置目录（每个几十 MB）
+DrissionPage/
+userData/
+
+# 调试期的截图目录
+_shots/
+.screenshots/
+
+# 一次性的本地工具与产物（Fiddler 汉化脚本、curl 误写出的文件等）
+fiddler_zh/
+55myicmg
+danmaku.csv
+
+# jieba 运行时缓存
+jieba.cache
+
+# 本机积分记录（每次运行追加）
+积分记录.jsonl
+积分.py

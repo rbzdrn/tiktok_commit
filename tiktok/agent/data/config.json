@@ -1,0 +1,49 @@
+{
+  "platform": "douyin",
+  "room_id": "https://live.douyin.com/000000000000",
+  "self_nickname": "你的账号昵称",
+  "http_port": 8977,
+  "risk": {
+    "auto_allowed": [
+      "product_qa",
+      "social",
+      "order"
+    ],
+    "global_capacity": 20,
+    "global_refill_sec": 0.6,
+    "user_capacity": 3,
+    "user_refill_sec": 4.0,
+    "cooldown_sec": 5.0,
+    "hourly_max": 150
+  },
+  "send": {
+    "mode": "live",
+    "verify_delay": 0.6,
+    "verify_timeout": 3.0,
+    "account": "main"
+  },
+  "llm": {
+    "enabled": true,
+    "classify": false,
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key_env": "DSH_LLM_KEY",
+    "model": "deepseek-chat",
+    "timeout": 5.0
+  },
+  "commerce": {
+    "enabled": true,
+    "rooms": [
+      "000000000000"
+    ]
+  },
+  "welcome": {
+    "enabled": true,
+    "min_interval_sec": 20.0,
+    "user_cooldown_sec": 600.0,
+    "hourly_max": 60
+  },
+  "alert_online_drop_pct": 20.0,
+  "alert_online_window_sec": 30.0,
+  "alert_hostile_ratio": 0.15,
+  "alert_silence_sec": 90.0
+}

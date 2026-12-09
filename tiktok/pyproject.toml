@@ -1,0 +1,11 @@
+[project]
+name = "tiktok"
+version = "0.3.0"
+requires-python = ">=3.9"
+dependencies = [
+    "DrissionPage>=4.1.1.4",
+    "jieba>=0.42.1",
+    "wordcloud>=1.9.6",
+    "matplotlib>=3.8",
+    "pillow>=10.0",
+]

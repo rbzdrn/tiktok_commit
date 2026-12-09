@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>客服对话 · 实时可视化</title>
+<style>
+  :root {
+    --paper: #F2EDE3;
+    --paper-2: #FBF8F1;
+    --ink: #1C1B18;
+    --ink-2: #6B6559;
+    --line: rgba(28, 27, 24, 0.14);
+    --accent: #C4492B;
+    --accent-soft: #F1DCD3;
+    --agent: #232A2C;
+    --agent-text: #F6F1E7;
+    --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+    --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+  }
+
+  body::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.5;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.06'/%3E%3C/svg%3E");
+  }
+
+  .app {
+    position: relative;
+    width: min(920px, 100%);
+    height: calc(100vh - 48px);
+    max-height: 880px;
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    box-shadow: 0 30px 80px rgba(28, 27, 24, 0.16), 0 2px 0 rgba(255, 255, 255, 0.8) inset;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: appIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes appIn {
+    from { opacity: 0; transform: translateY(14px) scale(0.992); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* ---------- 顶栏 ---------- */
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 20px 26px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .brand { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+
+  .brand h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .tag {
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent);
+    border: 1px solid var(--accent-soft);
+    background: rgba(196, 73, 43, 0.06);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 12px;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+
+  .live { display: inline-flex; align-items: center; gap: 6px; }
+
+  .live i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #2F8F5B;
+    box-shadow: 0 0 0 0 rgba(47, 143, 91, 0.45);
+    animation: pulse 2s infinite;
+  }
+
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(47, 143, 91, 0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(47, 143, 91, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(47, 143, 91, 0); }
+  }
+
+  /* ---------- 对话区 ---------- */
+  .log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    scroll-behavior: smooth;
+    background:
+      linear-gradient(180deg, rgba(28, 27, 24, 0.03), transparent 90px),
+      transparent;
+  }
+
+  .log::-webkit-scrollbar { width: 9px; }
+  .log::-webkit-scrollbar-thumb {
+    background: rgba(28, 27, 24, 0.16);
+    border-radius: 999px;
+    border: 3px solid var(--paper-2);
+  }
+
+  .empty {
+    margin: auto;
+    text-align: center;
+    max-width: 320px;
+    padding: 20px;
+  }
+
+  .empty-title {
+    font-family: var(--serif);
+    font-size: 19px;
+    margin: 0 0 8px;
+    color: var(--ink);
+  }
+
+  .empty-sub {
+    margin: 0 0 18px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--ink-2);
+  }
+
+  .ghost {
+    font: inherit;
+    font-size: 13px;
+    color: var(--accent);
+    background: transparent;
+    border: 1px dashed rgba(196, 73, 43, 0.45);
+    border-radius: 999px;
+    padding: 8px 18px;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .ghost:hover { background: rgba(196, 73, 43, 0.07); border-color: var(--accent); }
+
+  .msg {
+    max-width: 78%;
+    display: flex;
+    flex-direction: column;
+    animation: rise 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .msg.user { align-self: flex-start; align-items: flex-start; }
+  .msg.agent { align-self: flex-end; align-items: flex-end; }
+
+  .meta-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    color: var(--ink-2);
+  }
+
+  .meta-line .who { font-weight: 600; }
+  .msg.agent .who { color: var(--accent); }
+  .meta-line .time { font-variant-numeric: tabular-nums; opacity: 0.7; }
+
+  .bubble {
+    padding: 12px 16px;
+    border-radius: 14px;
+    font-size: 15px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .msg.user .bubble {
+    background: #FFFCF5;
+    border: 1px solid var(--line);
+    border-top-left-radius: 4px;
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(28, 27, 24, 0.04);
+  }
+
+  .msg.agent .bubble {
+    background: var(--agent);
+    color: var(--agent-text);
+    border-top-right-radius: 4px;
+    box-shadow: 0 10px 24px rgba(35, 42, 44, 0.22);
+  }
+
+  /* ---------- 输入区 ---------- */
+  .composer {
+    border-top: 1px solid var(--line);
+    padding: 16px 26px 18px;
+    background: linear-gradient(180deg, rgba(251, 248, 241, 0), rgba(242, 237, 227, 0.55));
+  }
+
+  .roles {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    margin-bottom: 12px;
+    background: #E9E3D6;
+    border-radius: 999px;
+  }
+
+  .role {
+    font: inherit;
+    font-size: 12.5px;
+    letter-spacing: 0.04em;
+    color: var(--ink-2);
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    padding: 6px 18px;
+    cursor: pointer;
+    transition: color 0.16s ease, background 0.16s ease;
+  }
+
+  .role:hover { color: var(--ink); }
+
+  .role.is-active {
+    background: var(--ink);
+    color: var(--paper-2);
+    box-shadow: 0 2px 6px rgba(28, 27, 24, 0.2);
+  }
+
+  .input-row { display: flex; gap: 10px; align-items: flex-end; }
+
+  #input {
+    flex: 1;
+    resize: none;
+    min-height: 46px;
+    max-height: 140px;
+    padding: 12px 15px;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.55;
+    color: var(--ink);
+    background: #FFFCF5;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    outline: none;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  #input:focus {
+    border-color: rgba(196, 73, 43, 0.55);
+    box-shadow: 0 0 0 3px rgba(196, 73, 43, 0.1);
+  }
+
+  #input::placeholder { color: #A39B8C; }
+
+  .send {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 46px;
+    padding: 0 20px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: #FDF7EE;
+    background: var(--accent);
+    border: 0;
+    border-radius: 12px;
+    cursor: pointer;
+    transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+    box-shadow: 0 6px 16px rgba(196, 73, 43, 0.26);
+  }
+
+  .send:hover { background: #B23F23; transform: translateY(-1px); }
+  .send:active { transform: translateY(0); }
+
+  .send kbd {
+    font-family: inherit;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .composer-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 9px;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  .link {
+    font: inherit;
+    font-size: 11px;
+    color: var(--ink-2);
+    background: none;
+    border: 0;
+    padding: 2px 4px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: rgba(28, 27, 24, 0.25);
+  }
+
+  .link:hover { color: var(--accent); }
+
+  [hidden] { display: none !important; }
+
+  @media (max-width: 640px) {
+    body { padding: 0; }
+    .app { height: 100vh; max-height: none; border-radius: 0; border: 0; }
+    .masthead { padding: 16px 18px 12px; align-items: center; }
+    .brand h1 { font-size: 20px; }
+    .log { padding: 18px; gap: 16px; }
+    .msg { max-width: 88%; }
+    .composer { padding: 12px 16px 14px; }
+    .send kbd { display: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    .log { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="masthead">
+      <div class="brand">
+        <h1>客服对话</h1>
+        <span class="tag">实时可视化</span>
+      </div>
+      <div class="meta">
+        <span class="live"><i></i>在线</span>
+        <span id="count">0 条</span>
+      </div>
+    </header>
+
+    <main class="log" id="log" aria-live="polite" aria-label="对话记录">
+      <div class="empty" id="empty">
+        <p class="empty-title">还没有对话</p>
+        <p class="empty-sub">在下方切换「用户 / 客服」，输入内容回车即可实时上屏。</p>
+        <button class="ghost" id="demoBtn" type="button">载入示例对话</button>
+      </div>
+    </main>
+
+    <form class="composer" id="composer">
+      <div class="roles" role="group" aria-label="选择发言身份">
+        <button type="button" class="role is-active" data-role="user" aria-pressed="true">用户</button>
+        <button type="button" class="role" data-role="agent" aria-pressed="false">客服</button>
+      </div>
+      <div class="input-row">
+        <textarea id="input" rows="1" maxlength="500" placeholder="以「用户」身份输入消息…" aria-label="消息内容"></textarea>
+        <button class="send" type="submit">发送 <kbd>↵</kbd></button>
+      </div>
+      <div class="composer-foot">
+        <span>Enter 发送 · Shift + Enter 换行</span>
+        <button type="button" class="link" id="clearBtn">清空对话</button>
+      </div>
+    </form>
+  </div>
+
+<script>
+(function () {
+  const log = document.getElementById('log');
+  const empty = document.getElementById('empty');
+  const form = document.getElementById('composer');
+  const input = document.getElementById('input');
+  const countEl = document.getElementById('count');
+  const roleBtns = Array.from(document.querySelectorAll('.role'));
+  const demoBtn = document.getElementById('demoBtn');
+  const clearBtn = document.getElementById('clearBtn');
+
+  let role = 'user';
+  let count = 0;
+
+  function timeNow() {
+    return new Date().toLocaleTimeString('zh-CN', {
+      hour: '2-digit', minute: '2-digit', hour12: false
+    });
+  }
+
+  function scrollToLatest() {
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function updateCount() {
+    countEl.textContent = count + ' 条';
+  }
+
+  function addMessage(who, text) {
+    if (empty && !empty.hidden) empty.hidden = true;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'msg ' + who;
+
+    const meta = document.createElement('div');
+    meta.className = 'meta-line';
+    const name = document.createElement('span');
+    name.className = 'who';
+    name.textContent = who === 'user' ? '用户' : '客服';
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = timeNow();
+    meta.append(name, time);
+
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.textContent = text;
+
+    wrap.append(meta, bubble);
+    log.append(wrap);
+
+    count += 1;
+    updateCount();
+    scrollToLatest();
+  }
+
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+  }
+
+  function send() {
+    const text = input.value.trim();
+    if (!text) return;
+    addMessage(role, text);
+    input.value = '';
+    autoGrow();
+    input.focus();
+  }
+
+  function setRole(next) {
+    role = next;
+    roleBtns.forEach(function (btn) {
+      const active = btn.dataset.role === next;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    input.placeholder = next === 'user'
+      ? '以「用户」身份输入消息…'
+      : '以「客服」身份输入回复…';
+    input.focus();
+  }
+
+  roleBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () { setRole(btn.dataset.role); });
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    send();
+  });
+
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  });
+
+  input.addEventListener('input', autoGrow);
+
+  clearBtn.addEventListener('click', function () {
+    log.querySelectorAll('.msg').forEach(function (node) { node.remove(); });
+    count = 0;
+    updateCount();
+    if (empty) {
+      empty.hidden = false;
+      log.appendChild(empty);
+    }
+    input.value = '';
+    autoGrow();
+    input.focus();
+  });
+
+  const demo = [
+    ['user', '这款空气炸锅能放下整只鸡吗？'],
+    ['agent', '可以，5L 容量可放整鸡，建议 180℃ 烤 40 分钟，中途翻面一次。'],
+    ['user', '保修多久？坏了怎么处理？'],
+    ['agent', '整机保修 1 年，30 天内非人为损坏可直接换新。'],
+    ['user', '我要人工客服'],
+    ['agent', '您好，我是售后小王，已看到您的会话记录，这就为您处理。']
+  ];
+
+  function loadDemo() {
+    log.querySelectorAll('.msg').forEach(function (node) { node.remove(); });
+    count = 0;
+    updateCount();
+    demo.forEach(function (item, i) {
+      setTimeout(function () { addMessage(item[0], item[1]); }, i * 260);
+    });
+  }
+
+  demoBtn.addEventListener('click', loadDemo);
+
+  // 首次打开自动载入示例，避免空白页看不出对话效果
+  setTimeout(loadDemo, 350);
+
+  input.focus();
+})();
+</script>
+</body>
+</html>
