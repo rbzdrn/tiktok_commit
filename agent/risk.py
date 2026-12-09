@@ -31,6 +31,11 @@ class TokenBucket:
             return True
         return False
 
+    def ready(self, n: float = 1.0) -> bool:
+        """只读判断当前有没有令牌；会先补算，避免外部读到过期值。"""
+        self._refill()
+        return self.tokens >= n
+
     def wait_time(self, n: float = 1.0) -> float:
         """还差多少秒才能取到 n 个令牌（给看板显示用）。"""
         self._refill()
@@ -66,11 +71,15 @@ class RiskEngine:
         return None
 
     def check(self, text: str, intent: Intent, nickname: str,
-              reply_text: str | None = None) -> GateResult:
-        """reply_text 也给进来，因为闸 C 要同时审「用户说的话」和「我们要发的话」。"""
+              reply_text: str | None = None, skip_intent: bool = False) -> GateResult:
+        """reply_text 也给进来，因为闸 C 要同时审「用户说的话」和「我们要发的话」。
+
+        skip_intent=True 只给纯模型测试模式用：那里由「像不像提问」抽样，
+        不再按意图白名单拦。
+        """
 
         # ---- 闸 A：意图白名单
-        if intent.label not in self.cfg.auto_allowed:
+        if not skip_intent and intent.label not in self.cfg.auto_allowed:
             return self._block("A", f"意图 {intent.label_cn} 不在自动回复白名单")
 
         # ---- 闸 C 前半：用户原话是否含违规/导流/攻击

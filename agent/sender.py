@@ -29,9 +29,10 @@ SEL_INPUT = {
         "css:[contenteditable='true']",
     ],
     "douyin": [
+        "css:.webcast-chatroom___input-container .zone-container",
+        "css:div[data-placeholder*='互动']",
         "css:[contenteditable='true']",
         "css:textarea",
-        "css:[class*='webcast-chatroom___input']",
         "css:[data-e2e='chat-input']",
     ],
 }
@@ -107,14 +108,14 @@ class LiveSender:
 
         try:
             el.click()
-            time.sleep(0.1)
+            time.sleep(0.03)
             # 先清空，避免残留
             try:
                 el.clear()
             except Exception:
                 pass
             el.input(text)
-            time.sleep(0.2)
+            time.sleep(0.03)
 
             # 优先回车：textarea 原生提交路径，比点 div 稳；按键失败再退回点按钮
             used = ""
@@ -149,7 +150,7 @@ class LiveSender:
     def _find_input(self, page):
         if self._sel_input:
             try:
-                el = page.ele(self._sel_input, timeout=0.5)
+                el = page.ele(self._sel_input, timeout=0.2)
                 if el:
                     return el
             except Exception:
@@ -178,28 +179,39 @@ class LiveSender:
         """读输入框当前内容，用来判断回车/点击到底有没有提交成功。"""
         try:
             return page.run_js(
-                "const t=document.querySelector('.comment-input textarea')"
-                "||document.querySelector('textarea'); return t?t.value:''"
+                """const el=document.querySelector('.webcast-chatroom___input-container [contenteditable="true"]')
+                || document.querySelector('.comment-input textarea')
+                || document.querySelector('textarea');
+                if(!el) return '';
+                return (el.value!==undefined?el.value:el.innerText)||'';"""
             ) or ""
         except Exception:
             return ""
 
     def _verify(self, page, text: str) -> bool:
-        """在弹幕列表里找自己刚发的那句话。"""
+        """在弹幕列表里找自己刚发的那句话。
+
+        改用 JS 直读列表，省掉 ele() 查找的固定开销；找到就立刻返回，
+        找不到每 100ms 再看一次。原来的实现每次先 sleep 0.5s 再查，
+        即使消息已经上屏也要多等半秒。
+        """
         deadline = time.time() + self.cfg.verify_timeout
         probe = text.replace(" ", "")[:12]
-        sel = SEL_CHAT_LIST.get(self.platform, SEL_CHAT_LIST["douyin"])
+        js = (
+            "const b=document.querySelector('.chat-history')"
+            "||document.querySelector('[class*=\"webcast-chatroom___list\"]');"
+            "return b?b.innerText:'';"
+        )
         while time.time() < deadline:
-            time.sleep(self.cfg.verify_delay / 3)
             try:
-                box = page.ele(sel, timeout=0.3)
-                if not box:
-                    continue
-                tail = box.text or ""
+                tail = page.run_js(js) or ""
                 if probe and probe in tail.replace(" ", ""):
                     return True
             except Exception:
-                continue
+                pass
+            if time.time() >= deadline:
+                break
+            time.sleep(0.1)
         return False
 
     @staticmethod

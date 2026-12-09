@@ -1,422 +1,431 @@
-# 抖音 / 快手弹幕实时监听 + 直播中控台
+# 直播弹幕中控台（抖音 / 快手）
 
-打开网页直播间，把弹幕实时抓出来。不逆向、不抓 WebSocket、不解 protobuf。
+用真实浏览器打开直播间（抖音走 DOM，快手可走 DOM 或 WebSocket 旁路）→ 意图分类 → 知识库/模板/模型生成回复 → 风控 → 发送 → 看板与审计。
 
-**只想看弹幕** → `python danmaku_live.py`；
-**要整个中控台（分类 + 话术 + 看板）** → `python start.py 直播间地址`。
+抖音不逆向协议、不抓 WebSocket、不解 protobuf；快手可选 WS 旁路，只复制页面自己已建立的连接，不裸连签名。平台改协议不影响，只有改 DOM 结构才需要动选择器。
 
-## 目录结构
+**当前运行配置（`agent/data/config.json`）**：抖音、真实发送（`send.mode = live`）、看板端口 `8977`；`room_id`、`self_nickname` 和商品白名单 `commerce.rooms` 都是占位值，使用前改成你自己的。
 
-| 目录 / 文件 | 放什么 | 启动方式 |
+> 代码里的内置默认值是快手 / `dry_run` / `8902`，但仓库里的 `config.json` 会覆盖它们。以 `config.json` 为准。
+
+## 现在能做什么
+
+- **实时采集**：抖音 / 快手网页直播间弹幕、进场、点赞、礼物；关注消息仅抖音。
+- **自动回复**：商品咨询、互动闲聊、促单话术；规则优先，字符相似度兜底，模型可选。
+- **欢迎 / 送别**：抖音支持进场欢迎和离开送别；快手支持进场欢迎，无离开事件。
+- **真实发送**：抖音已验证；输入框定位 → 输入 → 回车 → 回读校验。
+- **看板**：弹幕流、回复、在线人数、活跃观众、礼物、评论情感、违规提醒、趋势图。
+- **商品页**：独立 `/products` 页面，读取 `agent/data/products.json` 快照（当前为空，页面显示空状态）。
+- **审计**：每场一个 26 列 CSV，记录原文、意图、话术、拦截原因、发送结果和三段耗时。
+
+## 平台能力对照
+
+| 能力 | 抖音 | 快手 |
 |---|---|---|
-| `start.py` | **统一入口：中控台**（= `python -m agent.main`） | `python start.py <直播间>` |
-| `agent/` | 直播中控台 | `python -m agent.main` |
-| `douyin/` | 抖音采集、词云、选房 | `python douyin/start.py` |
-| `kuaishou/` | 快手采集（DOM / WS / 直连）、选房 | `python kuaishou/start.py` |
-| `danmaku_base.py` | 两个平台共用的数据结构与输出管道 | — |
-| `danmaku_live.py` | 跨平台实时监看（终端 + 网页） | `python danmaku_live.py` |
+| 采集方式 | DOM（MutationObserver） | DOM，或 WebSocket 旁路（`--source ws`，默认） |
+| 采集延迟 | 约 80–150ms | DOM 约 80–150ms；WS 毫秒级 |
+| 消息类型 | `chat` / `enter` / `leave` / `follow` / `gift` / `like` / `system` | DOM：`chat` / `enter` / `gift` / `like` / `system`；WS：`chat` / `system` / `like` / `gift` / 分享 |
+| 发送 | 已真实验证 | 输入框与发送按钮选择器已配置，当前主要在抖音回归 |
+| 进场欢迎 | 支持 | DOM 模式支持；WS 模式没有进场事件，不触发 |
+| 离开送别 | 支持（离开事件可能漏渲染） | 不支持（两个采集器都没有 `leave` 事件） |
+| 商品知识库 / 带货话术 | 支持（白名单房间） | 支持（白名单房间） |
+| 商品页 `/products` | 读取抖音商品快照 | 同一份快照，快手场景不适用 |
+| 在线人数 | 页面读取 | 页面读取 |
+| 点赞数 | 页面读取 | 网页端没有点赞计数，显示 `—` |
+| 实时词云 | 支持（`douyin/live_wordcloud.py`） | 不支持 |
+| 选房工具 | `douyin/pick_room.py` | `kuaishou/room_picker.py` |
 
-## 最常用的一条命令
+共同能力：意图分类、知识库 / 模板 / 模型回复、四道风控、审计 CSV、看板、暂停 / 恢复。
 
+`--source` 只对快手生效；抖音没有 WS 版采集器。
+
+### 抖音已实现
+
+- **采集**：DOM 方案，监听 `.webcast-chatroom___list` / `.webcast-chatroom` 下新增的 `.webcast-chatroom___item`；`MutationObserver` + 每 `150ms` 一次 `JS_DRAIN`；页面刷新/断流自动重新注入；Python 侧去重；统计每条从渲染到进 Python 的延迟。
+- **消息类型**：`chat` / `enter` / `leave` / `follow` / `gift` / `like` / `system`。
+- **页面数据**：在线人数、点赞数、标题。
+- **发送**：定位 `.webcast-chatroom___input-container .zone-container`，`click → clear → input → Enter`；失败才点发送按钮；发送后每 `100ms` 回读，最多 `3s`；结果分 `sent` / `send_unverified` / `send_failed`，不重试。
+- **互动**：进场欢迎、离开送别（带限流）；商品知识库 / 模型兜底；白名单房间才生成带货话术。
+- **配套**：看板、`/products` 商品页、审计 CSV、实时词云、`douyin/pick_room.py` 选房。
+- **纯监听**：`python douyin/start.py --listen-only <房间>`。
+
+### 快手已实现
+
+- **采集 A（DOM）**：`.chat-history` / `.comment-cell`；用元素身份去重（WeakMap）；表情从 `<img alt>` 还原；识别 `chat` / `enter` / `gift` / `like` / `system`。
+- **采集 B（WS 旁路，`--source ws` 默认）**：劫持页面 `window.WebSocket` 复制二进制帧，Python 侧解 protobuf；毫秒级延迟；识别 `chat` / `system` / `like` / `gift` / 分享；在线人数、点赞数从推送帧里取。
+- **发送**：`.comment-input textarea` / `textarea[placeholder*='说点什么']` + `.submit-button`，同样优先 Enter、回读校验；选择器已配置，但当前主要在抖音回归。
+- **互动**：进场欢迎（仅 DOM 模式）；没有离开事件，不发离开送别；没有关注事件。
+- **页面数据**：在线人数取 `.billboard .top-count`；网页端无点赞计数，显示 `—`。
+- **配套**：看板、审计 CSV、商品知识库、`kuaishou/room_picker.py` 选房；不支持实时词云。
+- **纯监听**：`python kuaishou/start.py --listen-only <房间>`。
+
+## 快速开始
+
+```powershell
+# 仓库已带 .venv，直接用
+.\.venv\Scripts\python.exe -X utf8 start.py
 ```
-python start.py https://live.douyin.com/230676653156
-```
 
-启动后终端打横幅（看板地址、直播间、平台、模式、审计文件），
-并自动打开**看板 + 直播间**两个页面。改直播间就是 Ctrl+C 换一个地址重跑。
+不传直播间地址时，会提示你粘贴；直接回车则使用 `agent/data/config.json` 里的 `room_id`。
 
-## 跑起来
+启动后终端打印横幅（看板地址、直播间、平台、发送模式、商品上下文、审计文件），并自动打开看板和直播间两个页面。
 
-```
-.\.venv\Scripts\python.exe douyin\start.py
-```
+看板：`http://127.0.0.1:8977/`
 
-房间号改 [douyin/douyin_danmaku.py](douyin/douyin_danmaku.py) 顶部配置区的 `DEFAULT_ROOM`，
-或者命令行直接给：
+首次使用需要准备三样东西：
 
-```
-.\.venv\Scripts\python.exe douyin\start.py 871442823764 --http 8899
-```
+| 需要 | 说明 |
+|---|---|
+| 登录态 | 抖音登录态保存在 `.edge-douyin` 目录；没有就按浏览器提示扫码一次 |
+| 模型 key | 环境变量 `DSH_LLM_KEY`，或 `agent/data/llm_key.txt`（不随仓库分享） |
+| 依赖 | `.venv` 已包含 DrissionPage 等依赖；重建用 `uv sync` 或 `pip install -e .` |
+
+项目没有 `requirements.txt`：依赖声明在 [`pyproject.toml`](pyproject.toml)，精确版本锁在 `uv.lock`。用 `uv sync` 安装即可。
+
+## 入口脚本的区别
+
+| 入口 | 行为 |
+|---|---|
+| `start.py`（根目录，推荐） | 统一入口，等价于 `python -m agent.main`，开中控台 |
+| `douyin/start.py` | **默认也开中控台**；加 `--listen-only` 才只做纯监听 |
+| `kuaishou/start.py` | 同上，默认中控台；`--listen-only` 走纯监听 |
+| `python -m agent.main` | 与根 `start.py` 完全相同 |
+| `danmaku_live.py` | 旧版跨平台监看工具（终端 + 网页），**不是中控台主路径**，见文末附录 |
+
+`douyin/start.py` / `kuaishou/start.py` 的 `--http` 参数会自动转换成中控台的 `--port`；纯监听模式（`--listen-only`）才使用自己的 `--http`。
 
 ## 常用参数
 
 | 参数 | 作用 |
 |---|---|
-| `room` | 直播间号或网址，不给就用 `DEFAULT_ROOM` |
-| `--duration` | 跑多少秒，0（默认）是一直跑 |
-| `--out` | CSV 路径，默认 `danmaku.csv` |
-| `--jsonl` | 同时写一份 JSONL |
-| `--http` | 起 HTTP 接口，如 `--http 8899` |
-| `--interval` | 取数据间隔，默认 0.15 秒 |
-| `--headless` | 无头模式（部分房间不出弹幕） |
-| `--user-data` | Chrome 用户目录，想带登录态时用 |
-| `--quiet` | 不逐条打印 |
+| `room` / `--room` | 直播间地址或 id；不给就用 `config.json` 里的 `room_id` |
+| `--platform` | `douyin` / `kuaishou`；不传则按 room 地址自动判断 |
+| `--port` | 看板端口。**显式指定时端口被占会直接报错**；不指定时从 `8977` 开始自动找空端口（最多顺延 20 个） |
+| `--demo` | 假弹幕演示，不启动浏览器；只在内存放宽风控 |
+| `--demo-speed` | 假弹幕平均间隔秒，默认 `1.2` |
+| `--duration` | 跑多少秒后退出，`0` = 一直跑 |
+| `--headless` | 无头浏览器（部分直播间不出弹幕） |
+| `--user-data` | 浏览器用户目录 |
+| `--source` | 快手弹幕来源：`ws`（默认）/ `dom`；抖音只有 DOM |
+| `--shadow` | 只读：生成话术但不发送，并写回 `config.json` |
+| `--live-send` | 切到真实发送，并写回 `config.json` |
+| `--test-send` | 启动后先发一条指定文本，验证发送链路 |
+| `--max-sends` | 发送成功达到 N 条后停止发送（测试用，`0` = 不限） |
+| `--llm-only` | 跳过知识库/模板，只让模型回复（测试用） |
+| `--send-interval` | 全局发送最小间隔，仅本次进程生效 |
+| `--allow-self-events` | 允许机器人自己的进场/离开触发欢迎/送别（正式直播不要开） |
+| `--ask-room` / `--no-ask` | 启动前询问房间 / 不询问（后台、定时任务用 `--no-ask`） |
+| `--no-open` / `--no-open-room` | 两个页面都不自动打开 / 只开看板 |
+| `--audit` / `--no-audit` | 指定审计 CSV 路径 / 不写审计 |
 
-## 三种接法
+示例：
 
-**命令行常驻** —— 上面那样，Ctrl+C 停。
+```powershell
+# 只读观察别人的直播间
+.\.venv\Scripts\python.exe -X utf8 start.py https://live.douyin.com/123456789 --shadow
 
-**当库用**
+# 后台跑，不提问、不开页面
+.\.venv\Scripts\python.exe -X utf8 start.py --no-ask --no-open
 
-```python
-from douyin.douyin_danmaku import DanmakuListener
-
-mon = DanmakuListener(room="213378626117", verbose=False)
-
-@mon.on_message
-def handle(msg):
-    print(msg.kind, msg.nickname, msg.content)
-
-mon.start()
-# ...
-mon.stop()
+# 验证发送链路（会真的发一条）
+.\.venv\Scripts\python.exe -X utf8 start.py --test-send "测试发送，请忽略"
 ```
 
-**HTTP**
-
-- `GET /health` — 总数、分类统计、重连次数、运行秒数
-- `GET /danmaku?since=<epoch_ms>&kind=chat` — 增量拉
-- `GET /stream` — SSE，弹幕来了推 `data: {...}`，空闲 15 秒一个心跳
-
-## 原理
-
-抖音网页直播间的弹幕本来就渲染进 DOM：`.webcast-chatroom___list` 里不断插入
-`.webcast-chatroom___item` 节点。所以用 DrissionPage 起真实 Chrome 打开直播间，
-注入 `MutationObserver` 盯着节点新增，解析后送进 Python 侧缓冲区。
-
-平台改协议不影响这边，只有改 DOM 结构才会。耦合点就两行：
-`SEL_CHATROOM` / `SEL_LIST`（[douyin/douyin_danmaku.py:44](douyin/douyin_danmaku.py#L44) 附近）。
-
-## 输出字段
-
-`ts, epoch_ms, room_id, msg_id, kind, nickname, content, raw, latency_ms`
-
-`kind` 取值：`chat` / `enter` / `follow` / `gift` / `like` / `system` / `unknown`。
-`latency_ms` 是从节点插入 DOM 到进 Python 的端到端耗时，实测 p50 约 100ms。
-
-## 已知问题
-
-- 隔夜常驻没实测过，跨直播间的重连路径是纸面逻辑。
-- 抖音改类名就得回来改选择器。
-- 冷门房间弹幕很少，压测要挑人气高的娱乐/游戏直播间（`douyin/pick_room.py` 可以列）。
-
----
-
-# 实时弹幕词云
-
-[douyin/douyin_danmaku.py](douyin/douyin_danmaku.py) 的搭档：[douyin/live_wordcloud.py](douyin/live_wordcloud.py)。
-把最近 N 分钟的弹幕分词、统计词频、重画词云，在浏览器里自动刷新。
-
-## 跑起来
+## 一条弹幕怎么走完
 
 ```
-.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud
+DanmakuListener ──收──▶ AgentCore.handle_message
+                          ├ 非 chat（进场/点赞/礼物/关注）→ 只进统计，必要时欢迎/送别
+                          ├ ① 分类    规则(0.95) → 字符 bigram 相似(0.5~0.85) → 模型可选兜底
+                          ├ ② 记商品上下文（每条弹幕都扫一遍当前商品）
+                          ├ ③ 意图不在风控白名单 → 直接拦，不生成
+                          ├ ④ 生成    知识库固定问答 ▸ 模板 ▸ 模型 ▸ 不命中就反问
+                          ├ ⑤ 风控    频率 / 词表 / 冷却（连拟发送文本一起审）
+                          ├ ⑥ 发送    shadow 只记账 / dry_run 上屏 / live 真发 + 回读
+                          └ ⑦ 记账    内存指标 + 审计 CSV 追加一行
 ```
 
-浏览器开 `http://127.0.0.1:8901`。
+六类意图：
 
-不想连直播间，先看效果：
-
-```
-.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud --demo --http 0 --save demo.png
-```
-
-## 参数
-
-| 参数 | 作用 |
+| 意图 | 当前处置 |
 |---|---|
-| `room` | 直播间号，不给就用 `DEFAULT_ROOM` |
-| `--http` | 网页端口，默认 8901，`0` = 不开 |
-| `--window` | 统计时间窗（秒），默认 300 |
-| `--refresh` | 重画间隔（秒），默认 3 |
-| `--max-words` | 最多几个词，默认 150 |
-| `--save` | 额外把最新一张图存到磁盘 |
-| `--save-every` | 每多少秒存一次（0 = 只在退出时存） |
-| `--duration` | 跑多久，0 = 一直跑 |
-| `--demo` | 用内置假弹幕演示 |
+| `product_qa` 商品咨询 | 自动回复 |
+| `social` 互动闲聊 | 自动回复 |
+| `order` 下单驱动 | 生成促单话术并发送（受风控） |
+| `chitchat` 纯闲聊 | 不回复 |
+| `hostile` 恶意/辱骂 | 拦截，不回复 |
+| `unknown` 未判定 | 不回复 |
 
-## 接口
+## 采集原理（抖音）
 
-- `GET /` — 自动刷新的网页（左词云、右 TOP 词榜）
-- `GET /wc.png` — 当前词云图
-- `GET /api/state?v=N` — 版本号没变返回 304，省流量
-- `GET /api/top?n=50` — 词频 JSON
+抖音网页直播间的弹幕本来就会渲染进 DOM：
 
-## 怎么过滤的
+- 列表容器：`.webcast-chatroom___list` / `.webcast-chatroom`
+- 单条消息：`.webcast-chatroom___item`
 
-jieba 分词后，单字、纯数字、`@提及`、链接、口头语（"哈哈""就是""刚才"）、
-直播间套话（"主播""小黄车""关注"）全丢掉。只统计 `kind == "chat"`——
-进场消息全是"来了"，混进来会把词云吃满。
+用 DrissionPage 启动真实 Edge 打开直播间，注入 `MutationObserver` 监听节点新增，解析后放进页面侧缓冲区；Python 侧每 `150ms` 调一次 `JS_DRAIN` 取走新消息。
 
-滑动窗口用 deque 存 `(时间戳, 词列表)`，新词 +1、过期 -1，不用每次全量重算。
+输出字段：`ts, epoch_ms, room_id, msg_id, kind, nickname, content, raw, latency_ms`。
 
-## 已知问题
+`kind` 取值：`chat` / `enter` / `leave` / `follow` / `gift` / `like` / `system` / `unknown`。
 
-- 中文必须有 `msyh.ttc` 之类字体，找不到会显示方块。
-- 新梗/黑话 jieba 切不准，得自己加词典。实测游戏黑话（振刀、猛蓄、胡桃）还行。
-- 一个 `WordStats` 只对应一个房间，多房间聚合得改。
+耦合点集中在 `douyin/douyin_danmaku.py` 顶部的选择器；平台改类名时只需要改这里。
 
----
+## 发送原理（抖音）
 
-# 直播中控台 Agent
+所有发送逻辑在 [`agent/sender.py`](agent/sender.py)：
 
-`agent/` 是一整套：抓弹幕 → 分类意图 → 查知识库/套模板生成话术 → 四道风控闸 →
-发送（或只上屏）→ 记账 → 在看板上实时可视化。需求推导见
-[docs/需求分析_v2.md](docs/需求分析_v2.md)，代码是那份文档的实现
-（[docs/需求分析_v1.md](docs/需求分析_v1.md) 已作废，仅留作变更记录）。
+1. **定位输入框**：`.webcast-chatroom___input-container .zone-container`（contenteditable），另有 `div[data-placeholder*='互动']`、`[contenteditable='true']`、`textarea`、`[data-e2e='chat-input']` 作为兜底。
+2. **输入**：`click()` → 清空 → `input(text)`。回车前有 `30ms` 缓冲。
+3. **发送**：优先按 `Enter`；失败才去找 `.webcast-chatroom___send*` 按钮。
+4. **回读校验**：发送后每 `100ms` 读一次弹幕列表的 `innerText`，最多 `3s`。
 
-## 跑起来
+发送结果：
 
-**只读模式（审核期用）**——生成话术但不发送，主指标是「拟应答率」：
-
-```
-.\.venv\Scripts\python.exe -X utf8 -m agent.main --shadow --demo
-```
-
-**演练模式**（不连浏览器、只上屏，用 41 句内置假弹幕打满六类意图）
-
-```
-.\.venv\Scripts\python.exe -X utf8 -m agent.main --demo
-```
-
-**真实直播间**（抓真实弹幕，仍然生成但不发送）
-
-```
-.\.venv\Scripts\python.exe -X utf8 start.py https://live.douyin.com/230676653156 --shadow
-```
-
-`start.py` 是根目录的统一入口，跟 `python -m agent.main` 完全一样。
-最常用的一条命令就是在终端里把直播间地址跟在后面：
-
-```
-python start.py 230676653156                  # 裸号：会追问一句是抖音还是快手
-python start.py https://live.douyin.com/230676653156
-```
-
-启动后终端会打出一块横幅，里面有**看板地址**（端口被占会自动顺延，
-横幅上是实际在用的那个）、直播间、平台、发送模式和审计文件路径。
-默认还会把**看板和直播间两个页面**一起用默认浏览器打开——
-把看板摆在副屏当背景、手机或另一个窗口看直播间，
-不用自己想开哪几个标签页。不想要直播间那个页面就加 `--no-open-room`，
-两个都不开就 `--no-open`。
-
-不带房间号启动会先问你一句，直接粘贴直播间地址（或快手号 / 抖音号）回车即可：
-
-```
-[room] 直播间> https://live.kuaishou.com/u/130705998319
-```
-
-回车 = 用配置里那个；粘贴带 `kuaishou.com` / `douyin.com` 的地址会自动切平台；
-只给裸号会追问一句是快手还是抖音（猜错会静默跑成 0 条，所以不猜）。
-后台/定时启动加 `--no-ask` 跳过提问，也可以直接把地址当参数传
-（位置参数和 `--room` 两种写法都认）：
-
-```
-.\.venv\Scripts\python.exe -X utf8 start.py --shadow "https://live.kuaishou.com/u/Ty66699987"
-.\.venv\Scripts\python.exe -X utf8 start.py --shadow --room "https://live.douyin.com/230676653156"
-```
-
-加 `--live-send` 才会真的往直播间发送。
-
-三种发送模式的区别是**「发没发出去」这一列诚实不诚实**：
-
-| 模式 | 参数 | 发送结果 | 主指标 |
-|---|---|---|---|
-| `shadow` | `--shadow` | `shadowed`（没发） | 拟应答率：话术合格就算 |
-| `dry_run` | 默认 | `sent`（假装发了） | 自动应答率 |
-| `live` | `--live-send` | `sent` / `send_failed` / `send_unverified` | 自动应答率 |
-
-拿 `dry_run` 顶 `shadow` 是错的：它会把 `answered` 撑起来，自动应答率看着很漂亮，
-但一条都没真发出去。审核期要的是诚实——话术质量可以评估，发送是事实。
-
-## 参数
-
-| 参数 | 作用 |
+| 结果 | 含义 |
 |---|---|
-| `room` | 直播间地址或 id，不给就用 `agent/data/config.json` 里的 |
-| `--room` | 同上，等价于位置参数（`--room` 写法也认） |
-| `--platform` | `kuaishou` / `douyin`；不传则按 room 地址自动判断，认不出用配置里的 |
-| `--ask-room` | 启动前提示输入房间号（不给 room 参数时默认就会问） |
-| `--no-ask` | 不问，直接用参数或配置里的房间（后台/定时启动用） |
-| `--port` | 看板端口，默认 8902；**只在显式指定时才严格要求**，不指定就自动找空端口 |
-| `--demo` | 假弹幕演示，不启动浏览器 |
-| `--demo-speed` | 假弹幕平均间隔秒，默认 1.2 |
-| `--duration` | 跑多少秒后退出，0 = 一直跑 |
-| `--headless` | 无头浏览器 |
-| `--user-data` | 浏览器用户目录（要登录态时用） |
-| `--source` | 快手弹幕来源：`ws`（默认，WebSocket 旁路）/ `dom`（页面轮询）；抖音没有 ws 版 |
-| `--shadow` | 只读：生成但不发送（审核期/别人直播间） |
-| `--live-send` | 真发送（默认演练） |
-| `--no-open` | 不自动打开浏览器（看板和直播间都不开） |
-| `--no-open-room` | 只开看板，不额外打开直播间网页 |
-| `--audit` | 指定审计 CSV 路径 |
-| `--no-audit` | 不写审计文件 |
+| `sent` | 回读到了这条弹幕，确认发出 |
+| `send_unverified` | 没有报错，但 3 秒内没回读到 |
+| `send_failed` | 无页面、无输入框或抛异常 |
+| `shadowed` | 只读模式，没有发送 |
 
-## 一条弹幕怎么走完的
+**不重试。** 发送失败只记日志和审计，避免重复刷屏。
 
-```
-DanmakuListener  ──收──▶  core.handle_message
-                            ├ 非 chat（进场/点赞/礼物）→ 只进统计，直接返回
-                            ├ ① 分类  规则(0.95) → bigram 相似(≤0.85) → LLM 兜底
-                            ├ ② 记「主播当前在讲哪款」（每条弹幕都扫一遍）
-                            ├ ③ order 意图（"上链接"）→ 只上屏提醒，不答
-                            ├ ④ 闸 A 意图白名单（先拦，省一次生成）
-                            ├ ⑤ 生成  知识库填槽 ▸ 模板 ▸ 不命中就反问
-                            ├ ⑥ 闸 B 频率 / C 词表 / D 冷却（连拟发送文本一起审）
-                            ├ ⑦ 发送  shadow 只记账 / dry_run 上屏 / live 真发+回读
-                            └ ⑧ 记账  内存指标 + 审计 CSV 追加一行
-```
+### 自己的回声
 
-六类意图和处置：`product_qa` 商品咨询 ✅自动 / `social` 互动话术 ✅自动 /
-`order` 下单驱动 ⚠️只读不发 / `chitchat` 闲聊 ❌ / `hostile` 恶意 ❌拦截 /
-`unknown` 未判定 ❌。
+机器人自己发的弹幕会重新出现在弹幕流里。`self_nickname` 命中时：
 
-## 看板
+- 非提问：跳过；
+- 提问：允许回复；
+- 最近 180 秒内发过的原文：跳过。
 
-单文件内嵌 HTML，零前端构建，1.5 秒 fetch 自刷新。左边六个 KPI 卡，中间
-弹幕/回复趋势折线 + 意图分布环形，右边风控闸况、转化漏斗、事件告警、实时弹幕流。
-带「模拟」角标的卡片（GMV、单价、漏斗）是假数据，因为抖音页面不给这些。
+## 意图分类
 
-- `GET /` — 中控台
-- `GET /api/state` — 当前全量状态 JSON
-- `GET /audit.csv` — 下载本场审计 CSV
-- `POST /api/control` — `{"paused": true}` 暂停/恢复自动接管
+[`agent/classifier.py`](agent/classifier.py) 三级：
+
+1. **规则**：正则命中直接给 `0.95`。
+2. **字符 bigram 相似度**：把问句清洗后取相邻两字集合，算 Jaccard 相似度；阈值 `0.34`，命中后置信度 `0.5~0.85`。
+3. **模型兜底**：默认关闭（`llm.classify = false`）。打开后分类会多等一次模型调用。
+
+游戏黑话、新梗基本会落到 `unknown`，这是规则方案的已知上限。
+
+## 知识库与模型兜底
+
+知识库**不是向量 RAG**，是固定问答 + 别名正则匹配：
+
+- 商品定义在 [`agent/kb.py`](agent/kb.py) 的 `PRODUCTS`；
+- 问答内容在 [`agent/data/kb.json`](agent/data/kb.json)，外置 QA 会合并进来；
+- 当前两款商品：
+
+| 商品 | 价格 | 库存 |
+|---|---|---|
+| 天水花牛苹果 | 39.9 元 / 5 斤装 | 200 箱 |
+| 天水红富士苹果 | 39.9 元 / 5 斤装 | 150 箱 |
+
+共同话术：原价 59.9，中通/邮政包邮，两箱减 5 元，7 天无理由 + 坏果包赔。
+
+**生成顺序**：
+
+1. 别名/关键词命中固定问答 → 直接返回，约 `1.3s` 端到端；
+2. 没命中但像商品问题 → 调模型，prompt 带当前商品、top-2 商品资料、前 4 条问答，约 `2.3s`；
+3. 模型不可用/无 key → 退回反问或引导下单。
+
+模型配置在 `config.json` 的 `llm` 段：`base_url`、`model`、`timeout`、`api_key_env`。
+
+## 欢迎、送别与商品上下文
+
+### 欢迎 / 送别
+
+进场（`kind=enter`）触发欢迎，离开（`kind=leave`）触发送别。限流三档，参数在 `config.json` 的 `welcome`。
+
+抖音两种事件都有；快手只有进场，没有离开事件，所以只发欢迎、不发送别。
+
+| 限制 | 当前值 |
+|---|---|
+| 全局最小间隔 | 20 秒 |
+| 同一用户冷却 | 600 秒 |
+| 每小时上限 | 60 条 |
+
+时长约 `1.5s`。离开事件不一定每条都渲染，漏掉属正常。
+
+### 商品上下文白名单
+
+`commerce.rooms` 决定哪些直播间启用商品知识库和带货话术：
+
+- 默认是占位房间号 `000000000000`，改成你自己的直播间号后才会启用带货话术；
+- 非白名单房间：`product_qa` / `order` 不生成商品话术，欢迎使用通用模板；
+- 这样做是为了避免在别人的直播间答非所问（例如把「键盘多少钱」回成苹果价格）。
+
+## 看板与接口
+
+看板是单文件内嵌 HTML，零前端构建，每 `700ms` 拉一次 `/api/state`。
+
+实际版式（对齐快手直播中控）：
+
+- 左列：流量转化、流量分析、评论情感、违规提醒；
+- 中列：直播热度、活跃观众动态；
+- 右列：礼物记录、互动评论。
+
+拿不到的数据不编：GMV、客单价、成交件数、收获音浪、新增粉丝、加粉丝团等，平台页面没给就显示 `—`。**看板目前没有 GMV 卡、转化漏斗卡和六个 KPI 卡。**
+
+接口：
+
+| 路径 | 说明 |
+|---|---|
+| `GET /` | 主看板 |
+| `GET /products` | 独立商品页，30 秒刷新 |
+| `GET /api/state` | 当前全量状态 JSON（指标、最近弹幕、趋势、事件、情感、审计路径） |
+| `GET /api/products` | 商品快照 JSON |
+| `GET /api/sentiment` | 评论情感 JSON |
+| `GET /health` | 健康检查 |
+| `GET /audit.csv` | 下载本场审计 CSV |
+| `POST /api/control` | `{"paused": true}` 暂停/恢复自动接管 |
+
+商品页读取 `agent/data/products.json` 快照，当前为空，页面显示「还没有商品数据」。需要时再把对应直播间的商品快照写回去；它和知识库里的苹果**不是同一套数据**。库存字段平台未返回时显示「库存未返回」。
 
 ## 审计与复盘
 
-每场一个文件：`agent/data/audit_<时间戳>.csv`，26 列，含弹幕原文、意图与判定依据、
-回复文本与来源、被哪道闸拦的、发送结果、三段耗时。一进来就 flush，Ctrl+C 不丢。
+- 每场一个文件：`agent/data/audit_<时间戳>.csv`
+- 26 列：弹幕原文、意图与判定依据、回复文本与来源、被哪道闸拦的、发送结果、三段耗时
+- 写入即 flush，Ctrl+C 不丢
 
-事后出复盘汇总（不给文件名就用最新的那份）：
+复盘汇总（不给文件名就用最新一份）：
 
-```
+```powershell
 .\.venv\Scripts\python.exe -X utf8 -m agent.audit
-.\.venv\Scripts\python.exe -X utf8 -m agent.audit agent/data/audit_20261127_165149.csv
+.\.venv\Scripts\python.exe -X utf8 -m agent.audit agent/data/audit_20261208_203000.csv
 ```
 
 输出自动应答率、意图分布、拦截原因分布、发送结果分布、三段平均耗时。
 
-## 指标口径（这几个是坑）
+## 风控
 
-- **自动应答率 = 已答 / 需答**。分母只算 `msg_kind == "chat"` 且意图在白名单里的，
-  **包含被风控拦掉的**——把拦截的从分母里剔出去，指标立刻好看，那是作弊。
-- **拟应答率 = 拟答 / 需答**。话术生成合格且过闸就算，跟发没发无关。只读跑的主指标，
-  故意和自动应答率分开报：真发不出去是权限问题，不是 Agent 能力问题。
-- **互动率是代理**。只给进场不给离场，只能算「自动回复后 30 秒内本人又说话」
-  的比例，是相关性不是因果，看板上标了「非因果」。
-- **停留时长不做归因**。个人停留是右截断的（潜水用户 Δ=0）只能报 `≥`；整场平均用
-  Little 定律 `W = L̄ / λ` 覆盖潜水用户，但进场消息被折叠导致 λ 低估、W 高估，只能报 `≤`。
-  两套并列报，差值本身就是「进场消息完整度」。要谈「提升」得做 A/B 对照，单账号单场做不到。
-- **响应延迟**报 p50/p95，并拆成分类 / 生成 / 发送三段，哪段慢一眼看得出来。
-  样本取「走完决策链路的聊天弹幕」，不取「已发送」——只读模式一条都发不出去，
-  按已发送取样会让延迟恒为 0。
-
-## 风控四道闸
-
-顺序固定，前一道过了才看后一道：
+四道闸，顺序固定：
 
 | 闸 | 拦什么 |
 |---|---|
-| A 意图白名单 | 非 `product_qa` / `social` 一律不回 |
+| A 意图白名单 | 只允许 `auto_allowed` 里的意图 |
 | B 频率 | 全局令牌桶 + 单用户令牌桶 + 每小时硬上限 |
 | C 词表 | 用户原话含导流/辱骂/涉政/医疗/金融 → 拦；拟发送话术含绝对化用语 → 改写 |
-| D 冷却期 | 同一用户 60 秒内只答一次 |
+| D 冷却期 | 同一用户短时间内只答一次 |
 
-参数在 `agent/data/config.json`，`--demo` 会在内存里放宽（不写回文件，免得
-演练一次把线上参数带歪）。
+当前 `config.json`：
 
-## 已知问题
+| 参数 | 值 |
+|---|---|
+| `auto_allowed` | `product_qa` / `social` / `order` |
+| 全局令牌桶 | 容量 20，每 0.6 秒回 1 个 |
+| 单用户令牌桶 | 容量 3，每 4 秒回 1 个 |
+| 冷却期 | 5 秒 |
+| 每小时上限 | 150 条 |
+| 发送模式 | `live` |
 
-- 商品是 4 个模拟 SKU，知识库得替成真实商品表才算上线。
-- 真实发送（`--live-send`）还没在真实直播间验证过，`LiveSender` 的选择器是
-  按 DOM 猜的，第一次用必须人盯着。快手的 `.chat-input` / `.chat-input-btn` 尤其没验过。
-- 意图分类是规则 + 字符 bigram，游戏黑话和梗基本落到 `unknown`。要提升得靠
-  LLM 兜底（`agent/data/config.json` 里 `llm.enabled` 打开并配 `DSH_LLM_KEY`）。
-- 弹幕量上千条/分钟时 Python 侧单线程处理会积压，得加队列。
-- 快手网页端没有可见的点赞计数，`likes` 恒为 null；在线人数取 `.billboard .top-count`。
+另外，机器人自己的发言有 180 秒回声去重窗口（见上文「自己的回声」），这和风控四道闸是两套逻辑。
 
-### 别开两个实例抢同一个浏览器
+`--demo` 只在内存里放宽风控，不写回配置文件。
 
-一个历史 bug，现在已修，但值得知道它长什么样：采集器原来固定用 DrissionPage
-默认的 `9222` 调试端口和同一个配置目录。Edge 发现 profile 已经被占用时，**新进程
-只把网址转交给旧实例就退出了**，调试端口压根不开，上层却照样能附加成功——表现是
-「看板有数据，但房间不是你输的那个」，或者直接卡 15 秒报。
-现在 `danmaku_base.free_tcp_port()` 每次挑空闲端口、`claim_profile()` 会检测配置
-目录是否被活着的浏览器占用（占用就自动换 `<dir>-<pid>`），三个采集器启动后还会
-校验一次浏览器是否真停在目标房间。启动日志里那行
-`[browser] edge port=127.0.0.1:9223 profile=...` 就是用来确认这件事的。
+## 指标口径
 
-## Windows 上必须关浏览器沙箱（否则一条都抓不到）
+- **自动应答率 = 已答 / 需答**。分母只算 `chat` 且意图在白名单里的弹幕，**包含被风控拦掉的**。把拦截剔除会让指标虚高。
+- **拟应答率 = 拟答 / 需答**。话术生成合格且过闸就算，与是否真的发出无关；只读模式的主指标。
+- **互动率是代理**。只统计「自动回复后 30 秒内本人又说话」的比例，是相关性不是因果。
+- **停留不做归因**。个人停留是右截断的，整场平均也只能近似；看板上的「停留率*」是用会话跨度做的代理，不是真实停留时长。要谈提升必须做 A/B 对照，单账号单场做不到。
+- **响应延迟报 p50 / p95**，并拆成分类 / 生成 / 发送三段。样本取「走完决策链路的聊天弹幕」，不取「已发送」，否则只读模式下延迟恒为 0。
 
-`danmaku_base.make_browser_options()` 在 Windows 上会固定加上 `--no-sandbox`。
-不是图省事，是不加就完全用不了：
+## 已知问题与限制
 
-浏览器调试端口能连上、`/json/version` 能取到版本、`Target.attachToTarget`
-也能拿到 sessionId，但**任何带 sessionId 的 `Runtime.evaluate` 都永远不回包**，
-DrissionPage 初始化第一步 `Page.getFrameTree` 直接卡到超时。表面现象是
+- **DOM 依赖**：抖音改类名就要回来改选择器；不抓 WebSocket，所以拿不到页面没渲染的信息。
+- **离开事件不一定渲染**：送别会漏，属平台页面行为。
+- **非白名单直播间不启用商品话术**：只会通用欢迎，不会答商品问题。
+- **模型可能答偏**：知识库没命中且商品资料不足时，模型会给出泛化回答；靠 prompt 约束，不保证 100% 准确。
+- **单账号、同步发送**：一套流程只操作一个浏览器、一个账号；发送是同步的，高频弹幕会排队。
+- **页面偶发卡顿**：实测出现过一次回读阶段约 19 秒的页面卡顿；常规知识库回复约 1.3s、模型回复约 2.3s、欢迎约 1.5s。
+- **快手发送未重点验证**：当前主要在抖音使用；快手的 `.chat-input` / `.chat-input-btn` 选择器没有像抖音这样完整验证。
+- **GMV / 成交 / 停留**：平台页面不给，系统不接入、不编造；看板不展示这些卡片。
 
-```
-TimeoutError: 浏览器调试端口 127.0.0.1:9222 15 秒内未就绪
-```
+### 不要同时开两个实例
 
-看着像端口没起来，其实是端口起来了、CDP 被沙箱挡住了。实测 Edge 158.0.4370.45
-和 Chrome 158.0.8127.89 都是这样，加 `--no-sandbox` 后立刻恢复（抖音直播间能拿到
-30+ 个弹幕节点，延迟 p50 几十毫秒）。
+同一套 `.edge-douyin` 配置目录被第二个进程占用时，`claim_profile()` 会自动改用 `.edge-douyin-<pid>` 这个**空 profile**。表现是：
 
-排查时容易走错的方向（都验证过、都不是原因）：系统代理、Edge 企业策略、Fiddler
-监听 8888、Windows 保留端口段、IFEO 劫持、第三方安全软件。
+- 新实例要求重新扫码；
+- 或者看起来已启动，但页面不是登录态，一条弹幕都抓不到。
 
-代价是渲染进程不再隔离。这个项目只在本机跑采集、不加载陌生页面，可以接受；
-如果你要把它放到别的环境，记得评估这个风险。
+**只开一个中控台实例。** 启动日志里的 `profile=...` 和浏览器窗口可以确认当前用的是哪个目录。
 
+### Windows 上必须关浏览器沙箱
+
+`danmaku_base.make_browser_options()` 在 Windows 上固定加 `--no-sandbox`。不加的话调试端口能连上，但任何带 sessionId 的 `Runtime.evaluate` 都不回包，DrissionPage 初始化会卡到超时。
+
+## 目录结构
+
+| 路径 | 放什么 |
+|---|---|
+| `start.py` | 统一入口（推荐） |
+| `pyproject.toml` / `uv.lock` | 依赖声明与版本锁；项目没有 `requirements.txt` |
+| `danmaku_base.py` | 两平台共用的数据结构、浏览器启动、输出管道 |
+| `agent/` | 中控台核心：采集编排、分类、生成、风控、发送、看板、审计 |
+| `agent/main.py` | 参数解析、组装、生命周期 |
+| `agent/core.py` | 单条弹幕的决策链路 |
+| `agent/classifier.py` | 规则 + 字符 bigram 分类 |
+| `agent/kb.py` / `agent/data/kb.json` | 商品知识库 |
+| `agent/sender.py` | 输入框定位、回车发送、回读校验 |
+| `agent/console.py` | 看板 + 商品页 + HTTP 接口 |
+| `agent/audit.py` | 审计 CSV |
+| `agent/data/config.json` | 运行配置（平台、房间、端口、风控、模型、商品白名单） |
+| `douyin/` | 抖音采集、旧版词云、选房 |
+| `kuaishou/` | 快手采集（DOM / WS）、选房 |
+| `docs/需求分析_v2.md` | 当前需求与实现说明 |
+| `danmaku_live.py` | 旧版跨平台监看入口（非中控台） |
+
+## 合并 / 分享前排除
+
+以下内容不要提交、不要打包给别人：
+
+| 排除项 | 原因 |
+|---|---|
+| `.venv/` | 本机虚拟环境，体积大且不可移植 |
+| `.edge-douyin/`、`.edge-ks/`、`.chrome-ks/` | 浏览器登录态（Cookie） |
+| `agent/data/llm_key.txt` | 模型 API Key |
+| `agent/data/audit_*.csv` | 真实弹幕与账号数据 |
+| `*.log`、`*.err`、`*.out`、`console*.png`、`.screenshots/` | 运行产物 |
+
+这些已在 [`.gitignore`](.gitignore) 里。审计 CSV 会在下次运行时重新生成，删除不影响代码。
+
+根目录不再保留 `.bat` 双击启动器和临时诊断脚本（查登录状态、定位输入框、浏览器自检），统一用 `start.py` 启动。
 
 ---
 
-# 实时弹幕监看（danmaku_live.py）
+## 附录：旧版监看 / 词云 / 选房
 
-只负责「看」：把采集到的弹幕一条条打在终端，同时开一个网页。不分类、不回话。
-要做中控台用 `agent.main`，要原始数据用 `python -m kuaishou.kuaishou_danmaku`。
+这三块不是中控台主路径，保留作为采集与调试工具。
 
-## 跑起来
+### 跨平台实时监看 `danmaku_live.py`
 
-```bash
-# 假弹幕，不开浏览器，验证界面
-python danmaku_live.py --demo --http 8903
+终端打印 + 网页查看，默认端口 `8903`：
 
-# 指定房间
+```powershell
+python danmaku_live.py --http 8903
 python danmaku_live.py https://live.kuaishou.com/u/WZJ54321 --http 8903
-
-# 让它自己挑一个弹幕最密的房间（推荐：快手上下播换得勤）
-python danmaku_live.py --auto-room --http 8903
-
-# 候选列表空了，重扫首页（约 20 秒/房，容易被限流，别频繁跑）
-python danmaku_live.py --scan --auto-room
+python danmaku_live.py --demo --http 8903
 ```
 
-## 房间状态（为什么 0 条）
+### 实时词云 `douyin/live_wordcloud.py`
 
-0 条弹幕有四种完全不同的原因，界面上会明确区分，不要猜：
+默认端口 `8901`：
 
-| state | 含义 | 该怎么办 |
-|---|---|---|
-| `ok` | 正常，只是没人说话 | 等，或换个热闹的房间 |
-| `ended` | 直播间已结束 | 换房间（监听会自动停） |
-| `throttled` | 被快手限流，弹幕区冻在「请求过快」 | 换网络/等 10~30 分钟，别继续刷 |
-| `stalled` | 视频没在播（`readyState=0`） | 刷新页面 |
-
-**限流是真的会自己造出来**：同一 IP 连续 `get` 十几个直播间，之后所有房间都测成
-0 条/分，看起来像采集器坏了。所以 `room_picker.scan()` 一探到 `throttled` 就整轮
-中止，并且不覆盖已有的候选列表（全 0 的结果没有保存价值）。
-
-## 选房间（kuaishou/room_picker.py）
-
-```bash
-python -m kuaishou.room_picker 6 20      # 扫首页 6 个房间，每房 20 秒，写候选列表
-python -m kuaishou.room_picker --list    # 看当前候选
-python -m kuaishou.room_picker --pick    # 挑一个（只读缓存，不开浏览器）
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud
+.\.venv\Scripts\python.exe -X utf8 -m douyin.live_wordcloud --demo --http 0 --save demo.png
 ```
 
-候选列表落在 `agent/data/rooms.json`。测速率必须用**文本 diff**，不能数 DOM
-节点：快手的 `.comment-cell` 恒定 20~24 条（循环复用），数节点永远测不出速率。
+中文需要 `msyh.ttc` 之类字体；新梗/黑话 jieba 可能切不准。
 
+### 快手选房 `kuaishou/room_picker.py`
 
+```powershell
+python -m kuaishou.room_picker 6 20      # 扫首页 6 个房间，每房 20 秒
+python -m kuaishou.room_picker --list    # 看候选
+python -m kuaishou.room_picker --pick    # 挑一个
+```
+
+候选列表在 `agent/data/rooms.json`。测速率必须用文本 diff，不能数 DOM 节点（`.comment-cell` 会循环复用）。

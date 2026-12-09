@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -48,6 +49,47 @@ class LLMConfig:
     timeout: float = 8.0
 
 
+def _room_key(room: str) -> str:
+    """房间标识归一化：URL 取数字房间号，其他原样小写。"""
+    s = (room or "").strip()
+    m = re.search(r"(\d{5,})", s)
+    return m.group(1) if m else s.lower()
+
+
+@dataclass
+class WelcomeConfig:
+    """进场欢迎限流。
+
+    热门直播间一分钟能进几十人，逐个欢迎会刷屏，还会很快撞到小时上限。
+    这里用「全局最小间隔 + 同一用户冷却 + 每小时上限」三道限制；
+    min_interval_sec=0 且 hourly_max=0 表示不限。
+    """
+    enabled: bool = True
+    min_interval_sec: float = 20.0
+    user_cooldown_sec: float = 600.0
+    hourly_max: int = 60
+
+
+@dataclass
+class CommerceConfig:
+    """商品上下文开关。
+
+    只有白名单里的直播间才启用商品知识库和带货话术。别人（非带货）房间
+    沿用同一套商品会答非所问：实测「键盘多少钱」回了咖啡价格，「福袋」也
+    被当成促销问询。rooms 为空表示不限制（所有房间都启用）。
+    """
+    enabled: bool = True
+    rooms: list = field(default_factory=list)
+
+    def is_enabled(self, room_id: str) -> bool:
+        if not self.enabled:
+            return False
+        if not self.rooms:
+            return True
+        key = _room_key(room_id)
+        return any(key == _room_key(r) for r in self.rooms)
+
+
 @dataclass
 class Config:
     # kuaishou / douyin。切换平台只改这一行 + room_id；
@@ -60,6 +102,8 @@ class Config:
     risk: RiskConfig = field(default_factory=RiskConfig)
     send: SendConfig = field(default_factory=SendConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    commerce: CommerceConfig = field(default_factory=CommerceConfig)
+    welcome: WelcomeConfig = field(default_factory=WelcomeConfig)
     # 看板告警阈值
     alert_online_drop_pct: float = 20.0
     alert_online_window_sec: float = 30.0
@@ -82,6 +126,10 @@ class Config:
                 cfg.send = SendConfig(**v)
             elif k == "llm":
                 cfg.llm = LLMConfig(**v)
+            elif k == "commerce":
+                cfg.commerce = CommerceConfig(**v)
+            elif k == "welcome":
+                cfg.welcome = WelcomeConfig(**v)
             elif hasattr(cfg, k):
                 setattr(cfg, k, v)
         return cfg

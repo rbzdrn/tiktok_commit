@@ -29,15 +29,24 @@ _QA_CN = {
 
 
 class Generator:
-    def __init__(self, llm=None, use_llm: bool = False, seed: int | None = None):
+    def __init__(self, llm=None, use_llm: bool = False, seed: int | None = None,
+                 commerce: bool = True):
         self.llm = llm
         self.use_llm = use_llm and llm is not None
         self.rng = random.Random(seed)
         self.current = kb.PRODUCTS[0]     # 主播当前在讲的款，默认第一款
+        # 非带货直播间关掉商品知识库和带货话术：没有商品上下文时硬答，
+        # 只会答非所问（实测「键盘多少钱」回了咖啡价格）。
+        self.commerce = bool(commerce)
+
+    def set_commerce(self, v: bool) -> None:
+        self.commerce = bool(v)
 
     # ---------------- 主入口
 
     def generate(self, text: str, intent: Intent, nickname: str) -> Reply | None:
+        if not self.commerce and intent.label in ("product_qa", "order"):
+            return None
         if intent.label == "order":
             return self._urge(nickname)
         if intent.label not in ("product_qa", "social"):
@@ -61,6 +70,20 @@ class Generator:
             return self._product_qa(text, nickname)
         return self._social(text, nickname)
 
+    def generate_model(self, text: str, intent: Intent, nickname: str) -> Reply | None:
+        """纯模型回复：不查知识库、不套模板；模型失败就跳过。"""
+        if not self.use_llm:
+            return None
+        try:
+            fn = getattr(self.llm, "write_chat_reply", None)
+            got = fn(text) if fn else self._llm_reply(text, intent, nickname, with_kb=False)
+        except Exception:
+            return None
+        got = self._clean(got or "")
+        if len(got) < 2:
+            return None
+        return Reply(got, "model", None, 0.6)
+
     def _kb_hit(self, text: str):
         named = kb.find_product(text)
         if named is not None:
@@ -74,12 +97,17 @@ class Generator:
         return Reply(self._fill(tmpl, nickname or "宝子", self.current),
                      "template", "order:urge", 0.9)
 
-    def _llm_reply(self, text: str, intent: Intent, nickname: str) -> str | None:
-        # 只有商品咨询才带商品资料；闲聊带上它，模型会硬塞推销
-        prod = self.current.name if intent.label == "product_qa" else ""
-        ctx = {"nickname": nickname, "product": prod}
-        if intent.label == "product_qa":
-            ctx["kb"] = self._kb_context(text)
+    def _llm_reply(self, text: str, intent: Intent, nickname: str,
+                   with_kb: bool = True) -> str | None:
+        # 只有商品咨询才带商品资料；闲聊带上它，模型会硬塞推销。
+        # with_kb=False 是纯模型测试模式：不给商品、不给知识库。
+        if with_kb:
+            prod = self.current.name if intent.label == "product_qa" else ""
+            ctx = {"nickname": nickname, "product": prod}
+            if intent.label == "product_qa":
+                ctx["kb"] = self._kb_context(text)
+        else:
+            ctx = {"nickname": nickname}
         try:
             got = self.llm.write_reply(text, context=ctx)
         except Exception:
@@ -178,23 +206,41 @@ class Generator:
 
     # ---------------- 互动话术
 
+    def welcome(self, nickname: str) -> Reply:
+        """进场欢迎：进来一个就发一条，不走随机。"""
+        name = nickname or "宝子"
+        tmpls = kb.WELCOME_TEMPLATES if self.commerce else kb.WELCOME_GENERIC_TEMPLATES
+        tmpl = self.rng.choice(tmpls)
+        return Reply(self._fill(tmpl, name, self.current), "template",
+                     "enter:welcome", 0.95)
+
+    def goodbye(self, nickname: str) -> Reply:
+        """离开话术：跟进场欢迎共用一套限流策略，但状态独立。"""
+        name = nickname or "宝子"
+        tmpl = self.rng.choice(kb.LEAVE_TEMPLATES)
+        return Reply(self._fill(tmpl, name, self.current), "template",
+                     "leave:goodbye", 0.9)
+
     def _social(self, text: str, nickname: str) -> Reply:
         prod = kb.find_product(text) or self.current
         name = nickname or "宝子"
 
         if re.search(r"谢谢|感谢|多谢|辛苦了|支持|关注", text):
-            tmpl = self.rng.choice(kb.THANKS_TEMPLATES)
+            tmpls = kb.THANKS_TEMPLATES if self.commerce else kb.THANKS_GENERIC_TEMPLATES
+            tmpl = self.rng.choice(tmpls)
             return Reply(self._fill(tmpl, name, prod), "template", "social:thanks", 0.9)
 
         if re.search(r"好看|好听|讲得|专业|学到|厉害", text):
-            return Reply(f"谢谢{name}，等下还有几个款要过，别走～", "template",
-                         "social:praise", 0.9)
+            reply = (f"谢谢{name}，等下还有几个款要过，别走～" if self.commerce
+                     else f"谢谢{name}，喜欢就多待一会儿～")
+            return Reply(reply, "template", "social:praise", 0.9)
 
         if re.search(r"^(主播|小姐姐|帅哥)?\s*(你好|您好|哈喽|hello|hi|嗨|在吗|来了|早上好|晚上好)",
                      text, re.I) \
                 or re.match(r"^[?？!！。.~～\s哈6d👍❤️🔥😂]*$", text):
-            if self.rng.random() < 0.55:
-                tmpl = self.rng.choice(kb.WELCOME_TEMPLATES)
+            if self.rng.random() < 0.8 or not self.commerce:
+                tmpls = kb.WELCOME_TEMPLATES if self.commerce else kb.WELCOME_GENERIC_TEMPLATES
+                tmpl = self.rng.choice(tmpls)
                 return Reply(self._fill(tmpl, name, prod), "template",
                              "social:welcome", 0.9)
             urge = self.rng.choice(kb.URGE_TEMPLATES)
@@ -205,8 +251,8 @@ class Generator:
             tmpl = self.rng.choice(kb.FAREWELL_TEMPLATES)
             return Reply(self._fill(tmpl, name, prod), "template", "social:like", 0.88)
 
-        return Reply(f"{name}好，想了解哪个商品直接问我。", "template",
-                     "social:generic", 0.7)
+        tail = "想了解哪个商品直接问我" if self.commerce else "有问题直接打在公屏"
+        return Reply(f"{name}好，{tail}。", "template", "social:generic", 0.7)
 
     # ---------------- 工具
 

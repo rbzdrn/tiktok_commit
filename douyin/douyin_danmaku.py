@@ -251,9 +251,19 @@ return (() => {
   const lists = document.querySelectorAll("[class*='webcast-chatroom___list']").length;
   const items = document.querySelectorAll("[class*='webcast-chatroom___item']").length;
   const body = (document.body.innerText || '');
+  // 只认“可见且文字完全等于状态”的元素，避免页面里隐藏的推荐卡片/历史记录
+  // 带着「直播已结束」把正常直播误判成下播。
+  const ended = Array.prototype.some.call(
+    document.querySelectorAll('div,span'),
+    (el) => {
+      if (!el.getClientRects().length) return false;
+      const t = (el.innerText || '').trim();
+      return t === '直播已结束' || t === '主播已离开';
+    }
+  );
   return {ok: lists > 0, installed: true, lists: lists, items: items,
           loading: body.indexOf('直播加载中') >= 0,
-          ended: body.indexOf('直播已结束') >= 0 || body.indexOf('主播已离开') >= 0,
+          ended: ended,
           title: document.title};
 })();
 """
@@ -268,6 +278,7 @@ return 'cleared';
 # ---------------------------------------------------------------- 解析
 
 RE_ENTER = re.compile(r"(来了|进入直播间|进入了直播间)$")
+RE_LEAVE = re.compile(r"(离开了直播间|离开了|退出了直播间)$")
 RE_FOLLOW = re.compile(r"(关注了主播|关注了直播间)")
 RE_LIKE = re.compile(r"(点亮了|为主播点赞|赞了)")
 RE_GIFT = re.compile(r"(送出了|送出|赠送给主播|投喂了)")
@@ -283,6 +294,8 @@ def classify(raw: str, room_msg: bool) -> str:
         return "system"
     if RE_ENTER.search(raw):
         return "enter"
+    if RE_LEAVE.search(raw):
+        return "leave"
     if RE_FOLLOW.search(raw):
         return "follow"
     if RE_GIFT.search(raw):
@@ -565,6 +578,7 @@ class DanmakuListener:
         last_stats = time.time()
         last_count = 0
         idle_ticks = 0
+        ended_ticks = 0
         try:
             while not self._stop.is_set():
                 time.sleep(self.drain_interval)
@@ -617,14 +631,19 @@ class DanmakuListener:
                             h = self._page.run_js(JS_HEALTH) or {}
                         except Exception:
                             h = {}
-                        if h.get("ended"):
-                            print("[info] 直播已结束。", file=sys.stderr)
-                            break
+                        if h.get("ended") and not h.get("loading"):
+                            ended_ticks += 1
+                            if ended_ticks >= 2:
+                                print("[info] 直播已结束（连续确认）。", file=sys.stderr)
+                                break
+                        else:
+                            ended_ticks = 0
                         if not h.get("ok"):
                             if not self._reconnect("弹幕容器消失"):
                                 break
                 else:
                     idle_ticks = 0
+                    ended_ticks = 0
 
                 # 周期统计
                 if time.time() - last_stats >= STATS_INTERVAL:

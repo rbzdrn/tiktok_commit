@@ -5,6 +5,11 @@ __pycache__/
 .venv/
 venv/
 
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
 # 运行产物
 *.log
 *.err

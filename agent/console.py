@@ -181,6 +181,7 @@ button.warn{color:var(--orange);border-color:rgba(255,143,31,.4)}
   <span class="chip" id="uptime">0s</span>
   <span class="grow"></span>
   <span class="chip" id="conn">连接中</span>
+  <a class="chip" href="/products" target="_blank" title="查看直播间商品列表">商品列表</a>
   <a class="chip" href="/audit.csv" download title="下载本场审计 CSV">导出审计</a>
   <button id="pause" class="warn">暂停接管</button>
 </div>
@@ -578,6 +579,150 @@ window.addEventListener('resize', ()=>{ if(last) render(last); });
 """
 
 
+PRODUCTS_PAGE = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>直播间商品列表</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f4f5f7; --card:#fff; --line:#eceef1; --txt:#1f2329; --sub:#8a919f;
+  --weak:#aeb4bf; --red:#fe2c55; --orange:#ff8f1f; --blue:#2f7bff;
+  --green:#00b578; --purple:#8b5cf6;
+}
+body{background:var(--bg);color:var(--txt);min-height:100vh;
+  font:13px/1.55 -apple-system,"Microsoft YaHei",sans-serif}
+.top{display:flex;align-items:center;gap:8px;padding:9px 14px;background:#fff;
+  border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.brand{font-size:14px;font-weight:600;margin-right:4px}
+.chip{font-size:11px;color:var(--sub);background:#f4f5f7;border-radius:12px;padding:2px 9px}
+.chip.green{background:rgba(0,181,120,.12);color:var(--green)}
+.grow{flex:1}
+a.chip{text-decoration:none;cursor:pointer}
+a.chip:hover{color:var(--blue)}
+button{font-family:inherit;font-size:11px;border:1px solid var(--line);background:#fff;
+  color:var(--txt);border-radius:6px;padding:4px 12px;cursor:pointer}
+button:hover{border-color:#dfe3e8;color:var(--blue)}
+.wrap{max-width:1320px;margin:0 auto;padding:14px}
+.meta{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  overflow:hidden;display:flex;flex-direction:column}
+.cover{height:220px;background:#f4f5f7;display:flex;align-items:center;justify-content:center}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
+.cover span{color:var(--weak);font-size:11px}
+.body{padding:12px;display:flex;flex-direction:column;gap:10px;flex:1}
+.title{font-size:13px;font-weight:600;line-height:1.45;min-height:38px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.prow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.price{color:var(--red);font-size:21px;font-weight:700}
+.price small{font-size:11px;font-weight:400;color:var(--sub);margin-left:4px}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.tag{font-size:10.5px;border-radius:9px;padding:1px 8px;background:#f4f5f7;color:var(--sub)}
+.tag.ok{background:rgba(0,181,120,.12);color:var(--green)}
+.tag.blue{background:rgba(47,123,255,.1);color:var(--blue)}
+.tag.warn{background:rgba(255,143,31,.12);color:var(--orange)}
+.hls{display:flex;flex-wrap:wrap;gap:5px}
+.hl{font-size:10.5px;color:#5a626d;background:#f7f8fa;border:1px solid #f0f2f5;
+  border-radius:4px;padding:1px 6px}
+.foot{margin-top:auto;display:flex;align-items:center;gap:8px;
+  border-top:1px solid var(--line);padding-top:9px}
+.pid{font-size:10px;color:var(--weak);word-break:break-all;flex:1}
+.btn{display:inline-block;text-decoration:none;font-size:11px;color:var(--red);
+  border:1px solid rgba(254,44,85,.35);border-radius:6px;padding:3px 10px;white-space:nowrap}
+.btn:hover{background:rgba(254,44,85,.06)}
+.empty{background:#fff;border:1px dashed var(--line);border-radius:12px;
+  padding:44px 16px;text-align:center;color:var(--weak)}
+.note{margin-top:12px;font-size:11px;color:var(--weak)}
+@media(max-width:640px){.grid{grid-template-columns:1fr}.cover{height:260px}}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <span class="brand">商品列表</span>
+  <span class="chip" id="anchor">—</span>
+  <span class="chip" id="room">—</span>
+  <span class="grow"></span>
+  <span class="chip" id="updated">—</span>
+  <a class="chip" href="/">返回中控台</a>
+  <button id="refresh">刷新</button>
+</div>
+
+<div class="wrap">
+  <div class="meta">
+    <span class="chip green" id="count">0 个商品</span>
+    <span class="chip" id="shop">—</span>
+    <span class="chip" id="source">—</span>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" hidden>还没有商品数据</div>
+  <div class="note">数据来自抖音直播商品接口快照；库存数字平台未返回，故显示「库存未返回」。</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function card(p){
+  const price = p.price_text || (p.price != null ? '¥' + Number(p.price).toFixed(2) : '—');
+  const ok = p.in_stock && p.can_sold;
+  const status = p.status_text || (ok ? '有货可售' : '不可售');
+  const stock = p.stock_num == null ? '库存未返回' : ('库存 ' + p.stock_num);
+  const services = (p.service || []).map(s => `<span class="tag blue">${esc(s)}</span>`).join('');
+  const hls = (p.highlights || []).map(s => `<span class="hl">${esc(s)}</span>`).join('');
+  const cover = p.cover
+    ? `<img src="${esc(p.cover)}" loading="lazy" referrerpolicy="no-referrer"
+         onerror="this.style.display='none';this.parentElement.innerHTML='<span>图片加载失败</span>'">`
+    : '<span>暂无主图</span>';
+  const link = p.detail_url
+    ? `<a class="btn" href="${esc(p.detail_url)}" target="_blank" rel="noreferrer">查看商品</a>`
+    : '';
+  return `<article class="card">
+    <div class="cover">${cover}</div>
+    <div class="body">
+      <div class="title" title="${esc(p.title)}">${esc(p.title)}</div>
+      <div class="prow"><span class="price">${esc(price)}</span>
+        <span class="tag ${ok ? 'ok' : 'warn'}">${esc(status)}</span>
+        <span class="tag">${esc(stock)}</span></div>
+      <div class="tags">${services}</div>
+      <div class="hls">${hls}</div>
+      <div class="foot"><span class="pid">ID ${esc(p.product_id)}</span>${link}</div>
+    </div>
+  </article>`;
+}
+
+async function load(){
+  try{
+    const r = await fetch('/api/products', {cache:'no-store'});
+    const d = await r.json();
+    const list = d.products || [];
+    $('count').textContent = list.length + ' 个商品';
+    $('anchor').textContent = d.anchor || '—';
+    $('room').textContent = d.room_id ? '房间 ' + d.room_id : '—';
+    $('shop').textContent = d.shop_id ? ('店铺 ' + d.shop_id) : '—';
+    $('source').textContent = d.source || '—';
+    $('updated').textContent = d.updated ? ('更新于 ' + d.updated) : '—';
+    $('grid').innerHTML = list.map(card).join('');
+    $('empty').hidden = list.length > 0;
+    $('empty').textContent = d.error ? ('加载失败：' + d.error) : '还没有商品数据';
+  }catch(e){
+    $('empty').hidden = false;
+    $('empty').textContent = '加载失败：' + e;
+  }
+}
+
+$('refresh').onclick = load;
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
+"""
+
+
 # ---------------------------------------------------------------- 服务
 
 def make_handler(get_state, on_control):
@@ -602,6 +747,19 @@ def make_handler(get_state, on_control):
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 return self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            if path == "/products":
+                return self._send(200, PRODUCTS_PAGE.encode("utf-8"),
+                                  "text/html; charset=utf-8")
+            if path == "/api/products":
+                # 商品快照单独放 data/products.json，前台页面与主看板解耦
+                p = Path(__file__).resolve().parent / "data" / "products.json"
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    data = {"error": "还没有商品数据", "products": []}
+                except Exception as e:
+                    data = {"error": f"{type(e).__name__}: {e}", "products": []}
+                return self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"))
             if path == "/api/state":
                 try:
                     data = get_state()

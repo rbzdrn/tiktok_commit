@@ -311,6 +311,17 @@ def make_control_fn(core: AgentCore):
     def on_control(body: dict) -> dict:
         if "paused" in body:
             core.set_paused(bool(body["paused"]))
+        # 测试用：没有观众时，从看板注入一条假弹幕走完整链路
+        inj = body.get("inject")
+        if isinstance(inj, dict) and inj.get("content"):
+            msg = FakeMsg(nickname=inj.get("nickname") or "测试观众",
+                          content=str(inj["content"]),
+                          kind=inj.get("kind") or "chat")
+            d = core.handle_message(msg)
+            return {"ok": True, "paused": core.paused,
+                    "sent": d.sent, "result": d.send_result,
+                    "reply": d.reply.text if d.reply else "",
+                    "lat_ms": d.lat_classify_ms + d.lat_generate_ms + d.lat_send_ms}
         return {"ok": True, "paused": core.paused}
     return on_control
 
@@ -338,6 +349,8 @@ def _banner(url: str, cfg, audit=None, demo: bool = False) -> None:
         ("直播间", cfg.room_id or "（未配置）"),
         ("平台", _PLATFORM_CN.get(cfg.platform, cfg.platform)),
         ("发送模式", f"{mode}（{_MODE_CN.get(mode, mode)}）"),
+        ("商品上下文", "启用" if cfg.commerce.is_enabled(cfg.room_id)
+         else "关闭（非白名单直播间）"),
     ]
     room_url = "" if demo else _room_url(cfg.room_id, cfg.platform)
     if room_url:
@@ -469,8 +482,17 @@ def main(argv=None):
     ap.add_argument("--source", choices=["ws", "dom"], default="ws",
                     help="快手弹幕来源：ws=WebSocket 旁路（默认，毫秒级，需登录态），dom=页面轮询")
     ap.add_argument("--live-send", action="store_true", help="真的发送（默认演练）")
+    ap.add_argument("--test-send", default=None, metavar="文本",
+                    help="启动后先发一条测试弹幕，用来确认发送链路")
     ap.add_argument("--max-sends", type=int, default=0,
                     help="测试用：实际发送成功达到该条数后不再发送（0=不限制）")
+    ap.add_argument("--llm-only", action="store_true",
+                    help="纯模型回复：跳过知识库/模板，只对像提问的弹幕调模型（测试用）")
+    ap.add_argument("--allow-self-events", action="store_true",
+                    help="测试用：允许机器人自己的进场/离开触发欢迎/送别；"
+                         "正式直播不要开，避免自己欢迎自己")
+    ap.add_argument("--send-interval", type=float, default=None, metavar="秒",
+                    help="全局发送间隔：两条之间至少等这么久（测试用，仅本次生效）")
     ap.add_argument("--shadow", action="store_true",
                     help="只读模式：生成话术但不发送（审核期/别人直播间用）")
     ap.add_argument("--ask-room", action="store_true",
@@ -531,6 +553,15 @@ def main(argv=None):
         cfg.risk.cooldown_sec = 8.0
     if persist:
         cfg.save()
+
+    # 发送间隔覆盖只在本进程生效，不写回配置，免得测试参数污染日常运行
+    if args.send_interval and args.send_interval > 0:
+        gap = float(args.send_interval)
+        cfg.risk.global_capacity = 1
+        cfg.risk.global_refill_sec = gap
+        cfg.risk.user_capacity = 1
+        cfg.risk.user_refill_sec = max(60.0, gap)
+        cfg.risk.cooldown_sec = max(60.0, gap)
     # 房间定了才知道开哪个采集器；空地址在这里拦下，否则浏览器起来后才发现
     if not args.demo and not (cfg.room_id or "").strip():
         print("[room] 没给直播间地址。用 --demo 跑演示，或重新启动并输入地址。",
@@ -566,6 +597,16 @@ def main(argv=None):
     # 看板就永远轮不到启动，用户那边只看到终端里一堆日志、打不开页面。
     core, hub = build(cfg, page_provider=None, llm=llm, seed=7 if args.demo else None,
                       audit=audit, max_sends=args.max_sends)
+
+    if args.llm_only:
+        core.llm_only = True
+        if not (llm and getattr(llm, "ready", False)):
+            print("[warn] --llm-only 需要可用的模型；当前模型未就绪，不会发送",
+                  flush=True)
+
+    if args.allow_self_events:
+        core.allow_self_events = True
+        print("[test] 允许机器人自己的进场/离开触发欢迎/送别", flush=True)
 
     # 评论情感总结：后台线程，启动 30s 后跑第一次，之后每 90s 刷新。
     sent_holder = SentimentHolder()
@@ -636,6 +677,10 @@ def main(argv=None):
         else:
             hub.live.page_provider = lambda: getattr(listener, "page", None)
 
+        # 发送线程必须能拿到页面对象；之前只给了统计线程，导致 live 模式下
+        # 每条回复都以「没有可用的页面对象」失败（测试发送却能过）。
+        core.page_provider = lambda: getattr(listener, "page", None)
+
         # 收与处解耦：WS 线程只入队，决策在 worker 里做。
         # 否则模型一次调用 1–2 秒，弹幕一密就积压，延迟能涨到好几秒。
         inbox: Queue = Queue(maxsize=5000)
@@ -683,8 +728,10 @@ def main(argv=None):
                 cfg.save()
             except Exception:
                 pass
+            commerce = core.set_room(raw)
             listener.switch_room(raw)
-            print(f"[room] 已切到：{_room_url(raw, cfg.platform) or raw}", flush=True)
+            print(f"[room] 已切到：{_room_url(raw, cfg.platform) or raw}"
+                  f" | 商品上下文：{'开' if commerce else '关'}", flush=True)
 
         def _stdin_loop() -> None:
             try:
@@ -702,6 +749,32 @@ def main(argv=None):
 
         threading.Thread(target=_stdin_loop, daemon=True, name="room-switch").start()
         print("[room] 换直播间：直接输入新的地址/房间号并回车；输入 q 退出", flush=True)
+
+    if args.test_send and listener is not None:
+        def _one_test_send() -> None:
+            page = None
+            for _ in range(60):
+                page = getattr(listener, "page", None)
+                if page is not None:
+                    break
+                time.sleep(1)
+            # 等输入框真正渲染出来（直播间首屏要加载十来秒）
+            el = None
+            for _ in range(40):
+                if page is None:
+                    break
+                try:
+                    el = core.sender._find_input(page)
+                except Exception:
+                    el = None
+                if el is not None:
+                    break
+                time.sleep(1)
+            res = core.sender.send(args.test_send, page=page)
+            print(f"[test-send] 输入框={'有' if el is not None else '无'} "
+                  f"ok={res.ok} result={res.result} detail={res.detail}", flush=True)
+
+        threading.Thread(target=_one_test_send, daemon=True, name="test-send").start()
 
     # 链接再打一遍在最末尾：终端里往上翻很难，最后一行才是会一直停在眼前的。
     print(f"\n>>> 中控台地址（复制到浏览器）：{url}\n", flush=True)
