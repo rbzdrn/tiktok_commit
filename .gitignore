@@ -1,0 +1,33 @@
+# 通用环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 浏览器登录态与本地缓存
+.edge*/
+.chrome*/
+browser_data/
+DrissionPage/
+
+# 运行产物
+*.log
+*.err
+llm_key.txt
+audit_*.csv
+.screenshots/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 说明：子项目目录下各自的 .gitignore 仍然生效
