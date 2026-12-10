@@ -503,7 +503,7 @@ class DanmakuListener:
                   f"profile={user_data or '(默认)'}", file=sys.stderr)
         self._page = launch_page(co)
         self._page.get(self.url)
-        time.sleep(5)
+        time.sleep(1)
         # 有些房间要点一下播放区才拉流、才渲染弹幕
         try:
             v = self._page.ele("css:video", timeout=4)
@@ -511,8 +511,34 @@ class DanmakuListener:
                 v.click()
         except Exception:
             pass
+        # 不能固定等 5 秒就注入：部分房间此时弹幕容器还没渲染，
+        # 注入后页面再重渲染会把监听丢掉，表现为一直 0 条。
+        self._wait_chatroom(timeout=20.0)
         self._assert_room()
         self._install()
+
+    def _chatroom_count(self) -> int:
+        if not self._page:
+            return 0
+        try:
+            raw = self._page.run_js(
+                "return JSON.stringify(document.querySelectorAll("
+                "\"[class*='webcast-chatroom___list']\").length)"
+            )
+            return int(json.loads(raw)) if raw else 0
+        except Exception:
+            return 0
+
+    def _wait_chatroom(self, timeout: float = 20.0) -> bool:
+        """等弹幕容器真正出现再注入，避免注入到还在重渲染的页面。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._chatroom_count() > 0:
+                print("[live] 弹幕容器已出现", file=sys.stderr)
+                return True
+            time.sleep(0.5)
+        print("[warn] 等待弹幕容器超时，继续注入监听", file=sys.stderr)
+        return False
 
     def _assert_room(self) -> None:
         """确认浏览器真的停在目标房间上。
